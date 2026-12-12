@@ -38,6 +38,9 @@ services:
     build:
       context: ../backend
     command: alembic upgrade head
+    environment:
+      # This container exists only to migrate; skip the entrypoint's own run.
+      RUN_ALEMBIC_MIGRATIONS: "false"
     env_file:
       - .env.prod
     depends_on:
@@ -72,6 +75,9 @@ services:
     build:
       context: ../backend
     command: celery -A app.tasks worker --loglevel=info --concurrency=4
+    environment:
+      # The migrate service applies Alembic before this service starts.
+      RUN_ALEMBIC_MIGRATIONS: "false"
     env_file:
       - .env.prod
     depends_on:

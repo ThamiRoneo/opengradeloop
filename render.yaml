@@ -10,6 +10,8 @@ services:
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: RUN_ALEMBIC_MIGRATIONS
+        value: "true"
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL
