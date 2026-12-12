@@ -32,12 +32,24 @@ def test_submission_redis_client_uses_configured_url(monkeypatch):
 
 
 def test_docker_image_starts_celery_and_web_server():
-    dockerfile = (
-        Path(__file__).resolve().parents[1] / "Dockerfile"
+    backend_dir = Path(__file__).resolve().parents[1]
+    dockerfile = (backend_dir / "Dockerfile").read_text()
+    entrypoint = (backend_dir / "docker-entrypoint.sh").read_text()
+
+    # Process startup lives in the entrypoint, which the image uses as ENTRYPOINT.
+    assert "ENTRYPOINT" in dockerfile and "docker-entrypoint.sh" in dockerfile
+    assert "celery -A app.tasks worker --loglevel=info --concurrency=1 &" in entrypoint
+    assert "exec gunicorn app.main:app" in entrypoint
+
+
+def test_docker_entrypoint_runs_migrations_before_startup():
+    entrypoint = (
+        Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
     ).read_text()
 
-    assert "celery -A app.tasks worker --loglevel=info --concurrency=1 &" in dockerfile
-    assert "exec gunicorn app.main:app" in dockerfile
+    # Render free services skip preDeployCommand, so migrations run at boot.
+    assert 'RUN_ALEMBIC_MIGRATIONS:-true' in entrypoint
+    assert "alembic upgrade head" in entrypoint
 
 
 def test_render_blueprint_has_no_separate_paid_worker():
