@@ -9,6 +9,10 @@ __pycache__/
 dist/
 build/
 .env
+.env.local
+.env.*.local
+.env.local.save
+!.env.example
 backend/.env
 frontend/.env.local
 .next/
