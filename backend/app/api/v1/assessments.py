@@ -8,13 +8,13 @@ from typing import Optional
 from app.core.db import get_db
 from app.core.security import get_current_user
 from app.core.errors import NotFoundError
-from app.models.user import User
 from app.models.topic import Topic
 from app.models.assessment import Assessment, AssessmentItem
 from app.models.mastery import Mastery
 from app.schemas.pagination import PaginationParams, PaginatedResponse
 from app.services.question_bank import MATH_QUESTIONS
 from app.services.prereq_graph import readiness_for_topic
+from app.services.users import get_or_create_user
 
 router = APIRouter()
 
@@ -46,10 +46,7 @@ def _recently_asked(db: Session, user_id, topic_id) -> set[str]:
 
 @router.post("/generate")
 def generate(req: GenReq, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    clerk_id = user.get("sub")
-    u = db.query(User).filter(User.clerk_id == clerk_id).first()
-    if not u:
-        raise NotFoundError("User not found")
+    u = get_or_create_user(db, user)
 
     topic = None
     if req.topic_id:
@@ -138,10 +135,7 @@ def get_bank(page: PaginationParams = Depends(), db: Session = Depends(get_db), 
 
 @router.get("/assessments")
 def list_assessments(page: PaginationParams = Depends(), db: Session = Depends(get_db), user=Depends(get_current_user)):
-    clerk_id = user.get("sub")
-    u = db.query(User).filter(User.clerk_id == clerk_id).first()
-    if not u:
-        raise NotFoundError("User not found")
+    u = get_or_create_user(db, user)
     q = db.query(Assessment).filter(Assessment.user_id == u.id).order_by(Assessment.created_at.desc())
     total = q.count()
     items = q.offset(page.offset).limit(page.limit).all()
@@ -155,10 +149,7 @@ def submit_assessment(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    clerk_id = user.get("sub")
-    u = db.query(User).filter(User.clerk_id == clerk_id).first()
-    if not u:
-        raise NotFoundError("User not found")
+    u = get_or_create_user(db, user)
 
     assessment = (
         db.query(Assessment)

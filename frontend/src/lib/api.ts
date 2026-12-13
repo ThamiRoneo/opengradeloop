@@ -42,6 +42,47 @@ export async function getAuthHeaders(): Promise<Record<string, string>> {
   }
 }
 
+function textFromUnknown(value: unknown): string | null {
+  if (typeof value === "string") {
+    return value.trim() ? value : null;
+  }
+  if (Array.isArray(value)) {
+    const parts = value.map(textFromUnknown).filter((part): part is string => part !== null);
+    return parts.length > 0 ? parts.join("; ") : null;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["message", "msg", "error", "detail"]) {
+      const text = textFromUnknown(record[key]);
+      if (text) return text;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract the most useful message from this backend's APIError shape
+ * ({ error: { message } }) or FastAPI's HTTPException shape ({ detail }).
+ */
+export function apiErrorMessage(error: unknown, fallback: string): string {
+  const data = axios.isAxiosError(error)
+    ? error.response?.data
+    : (error as { response?: { data?: unknown } } | null)?.response?.data;
+  const root =
+    data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+  const nestedError =
+    root?.error && typeof root.error === "object"
+      ? (root.error as Record<string, unknown>)
+      : null;
+
+  return (
+    textFromUnknown(nestedError?.message) ??
+    textFromUnknown(root?.detail) ??
+    textFromUnknown(root?.message) ??
+    fallback
+  );
+}
+
 const api = axios.create({
   baseURL: API_BASE,
 });
