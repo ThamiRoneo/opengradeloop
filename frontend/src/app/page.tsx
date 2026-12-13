@@ -74,13 +74,13 @@ export default function Landing() {
           </div>
 
           <figure className="overflow-hidden rounded-lg border border-line bg-surface">
-            <figcaption className="flex items-center justify-between border-b border-rule px-5 py-3 text-xs text-faint">
+            <figcaption className="flex items-center justify-between border-b border-rule px-5 py-3 text-[13px] text-faint">
               <span>Sample record</span>
               <span className="num">6 topics</span>
             </figcaption>
             <div className="px-5 pb-5 pt-4">
               <div className="flex items-baseline justify-between gap-4">
-                <span className="text-xs text-faint">Overall mastery</span>
+                <span className="text-[13px] text-faint">Overall mastery</span>
                 <span className="num text-3xl font-medium text-ink">
                   62<span className="text-sm text-faint">%</span>
                 </span>
@@ -90,7 +90,7 @@ export default function Landing() {
                   <li key={topic.label}>
                     <div className="flex items-baseline justify-between gap-3 text-sm">
                       <span className="text-ink">{topic.label}</span>
-                      <span className="num text-xs text-muted">
+                      <span className="num text-[13px] text-muted">
                         {topic.pct}%
                       </span>
                     </div>
@@ -109,9 +109,9 @@ export default function Landing() {
                 ))}
               </ul>
             </div>
-            <div className="flex items-center justify-between gap-3 border-t border-rule px-5 py-3 text-xs">
+            <div className="flex items-center justify-between gap-3 border-t border-rule px-5 py-3 text-[13px]">
               <span className="text-faint">Focus area</span>
-              <span className="text-ink">Graphs · blocked by algebra</span>
+              <span className="text-ink">Graphs · blocked by Algebra</span>
             </div>
           </figure>
         </div>
@@ -128,7 +128,7 @@ export default function Landing() {
                 key={step.kicker}
                 className={index > 0 ? "md:border-l md:border-line md:pl-8" : ""}
               >
-                <div className="text-xs font-medium text-faint">{step.kicker}</div>
+                <div className="text-[13px] font-medium text-faint">{step.kicker}</div>
                 <h3 className="mt-1 text-base font-medium text-ink">
                   {step.title}
                 </h3>
