@@ -1,17 +1,17 @@
-'use client';
+"use client";
 
 import { useEffect, useState } from "react";
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import api from "@/lib/api";
-
-const StatCard = dynamic(() => import("@/components/StatCard"), {
-  loading: () => <div className="h-24 rounded-xl border border-border bg-surface animate-pulse" />,
-});
-
-const MasteryTrack = dynamic(() => import("@/components/MasteryTrack"), {
-  loading: () => <div className="h-48 rounded-xl border border-border bg-surface animate-pulse" />,
-});
+import MasteryTrack, { type TrackTopic } from "@/components/MasteryTrack";
+import { FigureStrip, Notice, PageHead, PanelHead, Pill, btn } from "@/components/ui";
+import {
+  pctValue,
+  relativeDate,
+  statusLabel,
+  statusTone,
+  titleCase,
+} from "@/lib/format";
 
 type SummaryTopic = {
   id?: string;
@@ -22,6 +22,9 @@ type SummaryTopic = {
   attempts?: number;
   gap?: boolean;
   mastered?: boolean;
+  prerequisites?: TrackTopic["prerequisites"];
+  missing_prerequisites?: TrackTopic["missing_prerequisites"];
+  ready?: boolean;
 };
 
 type RecentSubmission = {
@@ -44,12 +47,6 @@ type DashboardSummary = {
   recent_submissions: RecentSubmission[];
 };
 
-function formatDate(value?: string | null): string {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString();
-}
-
 export default function Dashboard() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +61,7 @@ export default function Dashboard() {
       })
       .catch(() => {
         if (!alive) return;
-        setError("Unable to load your progress right now. Please try again shortly.");
+        setError("Couldn't load your progress. Check your connection and try again.");
       });
     return () => {
       alive = false;
@@ -72,155 +69,241 @@ export default function Dashboard() {
   }, []);
 
   const loading = summary === null && !error;
-  const topics = (summary?.topics ?? []).map((t) => ({
-    id: t.id ?? t.topic_id ?? t.name ?? t.topic ?? "",
-    name: t.name ?? t.topic ?? "Topic",
-    score: t.score ?? 0,
-    gap: t.gap,
-  }));
+  const topics: TrackTopic[] = (summary?.topics ?? [])
+    .map((t) => ({
+      id: t.id ?? t.topic_id ?? t.name ?? t.topic ?? "",
+      name: t.name ?? t.topic ?? "Topic",
+      score: t.score ?? 0,
+      attempts: t.attempts,
+      gap: t.gap,
+      mastered: t.mastered,
+      prerequisites: t.prerequisites,
+      missing_prerequisites: t.missing_prerequisites,
+      ready: t.ready,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const recent = summary?.recent_submissions ?? [];
+  const gaps = topics.filter((t) => t.gap).sort((a, b) => a.score - b.score);
+  const tracked = summary?.topics_tracked ?? topics.length;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Your progress</h1>
-        <p className="text-sm text-muted mt-0.5">
-          Here is where you stand across the curriculum today.
-        </p>
-      </div>
+    <div className="space-y-5">
+      <PageHead
+        title="Overview"
+        sub={
+          summary
+            ? `${tracked} ${tracked === 1 ? "topic" : "topics"} tracked · ${
+                summary.topics_mastered
+              } at mastery · ${summary.gap_count} ${
+                summary.gap_count === 1 ? "area needs" : "areas need"
+              } attention.`
+            : "Where you stand across the curriculum today."
+        }
+        actions={
+          <Link href="/submit" className={btn("primary")}>
+            Submit work
+          </Link>
+        }
+      />
 
-      {error && (
-        <div className="rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger">
+      {error ? (
+        <Notice
+          tone="negative"
+          action={
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className={btn("quiet", "h-7 px-2 text-[13px]")}
+            >
+              Retry
+            </button>
+          }
+        >
           {error}
-        </div>
-      )}
+        </Notice>
+      ) : null}
 
-      {loading ? (
-        <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" aria-hidden="true">
-            <div className="h-24 rounded-xl border border-border bg-surface animate-pulse" />
-            <div className="h-24 rounded-xl border border-border bg-surface animate-pulse" />
-            <div className="h-24 rounded-xl border border-border bg-surface animate-pulse" />
-            <div className="h-24 rounded-xl border border-border bg-surface animate-pulse" />
-          </div>
-          <div className="h-48 rounded-xl border border-border bg-surface animate-pulse" aria-hidden="true" />
-        </>
-      ) : summary ? (
-        <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard
-              label="Overall mastery"
-              value={`${Math.round((summary.overall_mastery ?? 0) * 100)}%`}
-              hint="across all topics"
-            />
-            <StatCard
-              label="Topics mastered"
-              value={summary.topics_mastered}
-              hint={`of ${summary.topics_tracked} tracked`}
-            />
-            <StatCard label="Gap areas" value={summary.gap_count} hint="needs attention" trend="down" />
-            <StatCard label="Submissions graded" value={summary.submissions_graded} hint="graded" trend="up" />
-          </div>
+      {loading ? <DashboardSkeleton /> : null}
 
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-            <div className="xl:col-span-2">
-              {topics.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-border bg-surface/60 p-10 text-center">
-                  <p className="text-sm text-muted">
-                    No topics tracked yet. Submit some work to start building your mastery.
-                  </p>
+      {summary ? (
+        <>
+          <FigureStrip
+            items={[
+              {
+                label: "Overall mastery",
+                value: pctValue(summary.overall_mastery),
+                suffix: "%",
+                lead: true,
+                note: "weighted across tracked topics",
+              },
+              {
+                label: "Topics mastered",
+                value: summary.topics_mastered,
+                suffix: `of ${tracked}`,
+                note: "at or above 75%",
+              },
+              {
+                label: "Focus areas",
+                value: summary.gap_count,
+                note: "below the mastery line",
+              },
+              {
+                label: "Submissions graded",
+                value: summary.submissions_graded,
+                note: "against the rubric",
+              },
+            ]}
+          />
+
+          <div className="grid items-start gap-4 xl:grid-cols-3">
+            <section className="overflow-hidden rounded-lg border border-line bg-surface xl:col-span-2">
+              <div className="flex items-center justify-between gap-4 border-b border-rule px-5 py-3">
+                <PanelHead
+                  title="Curriculum mastery"
+                  meta={
+                    <span>
+                      {summary.topics_mastered} of {tracked} mastered · tick at 75%
+                    </span>
+                  }
+                />
+                <Link
+                  href="/mastery"
+                  className="-my-1 inline-flex min-h-8 shrink-0 items-center text-[13px] font-medium text-ink hover:underline"
+                >
+                  Details
+                </Link>
+              </div>
+              <MasteryTrack topics={topics} />
+            </section>
+
+            <div className="space-y-4">
+              <section className="overflow-hidden rounded-lg border border-line bg-surface">
+                <div className="flex items-center justify-between gap-4 border-b border-rule px-5 py-3">
+                  <PanelHead title="Focus now" meta="lowest mastery first" />
                   <Link
-                    href="/submit"
-                    className="mt-3 inline-flex items-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-600"
+                    href="/mastery"
+                    className="-my-1 inline-flex min-h-8 shrink-0 items-center px-1 text-[13px] font-medium text-ink hover:underline"
                   >
-                    Start with Submit
+                    All topics
                   </Link>
                 </div>
-              ) : (
-                <MasteryTrack topics={topics} />
-              )}
-            </div>
+                {gaps.length === 0 ? (
+                  <p className="px-5 py-5 text-sm text-muted">
+                    Every tracked topic is at or above the mastery line. Keep
+                    submitting work to hold it there.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-rule">
+                    {gaps.slice(0, 3).map((topic) => {
+                      const missing = topic.missing_prerequisites ?? [];
+                      const targetId = missing[0]?.topic_id ?? topic.id;
+                      return (
+                        <li
+                          key={topic.id}
+                          className="flex items-start justify-between gap-4 px-5 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-baseline gap-2">
+                              <span className="truncate text-sm font-medium text-ink">
+                                {titleCase(topic.name)}
+                              </span>
+                              <span className="num text-[13px] text-faint">
+                                {pctValue(topic.score)}%
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[13px] leading-5 text-faint">
+                              {missing.length > 0
+                                ? `Blocked by ${missing
+                                    .map((p) => titleCase(p.name))
+                                    .join(", ")}. Start there, then return.`
+                                : "Prerequisites are met. Practise to raise the score."}
+                            </p>
+                          </div>
+                          <Link
+                            href={`/assess?topic_id=${encodeURIComponent(targetId)}`}
+                            className="-my-1 inline-flex min-h-8 shrink-0 items-center text-[13px] font-medium text-ink hover:underline"
+                          >
+                            Practise
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
 
-            <div className="rounded-xl border border-border bg-surface p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-semibold">Recent submissions</h3>
-                  <Link href="/submissions" className="text-xs font-semibold text-primary hover:underline">
+              <section className="overflow-hidden rounded-lg border border-line bg-surface">
+                <div className="flex items-center justify-between gap-4 border-b border-rule px-5 py-3">
+                  <PanelHead title="Recent submissions" />
+                  <Link
+                    href="/submissions"
+                    className="-my-1 inline-flex min-h-8 shrink-0 items-center text-[13px] font-medium text-ink hover:underline"
+                  >
                     View all
                   </Link>
                 </div>
                 {recent.length === 0 ? (
-                  <p className="text-sm text-muted">No submissions yet.</p>
+                  <p className="px-5 py-5 text-sm text-muted">
+                    Nothing submitted yet. Your first grade appears here.
+                  </p>
                 ) : (
-                  <ul className="divide-y divide-border">
-                    {recent.map((r) => (
-                      <li key={r.id} className="py-3 first:pt-0 last:pb-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-medium">{r.topic_name ?? "General"}</span>
-                          <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
-                            {r.status ?? ""}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between mt-1">
-                          <span className="text-xs text-muted">
-                            {r.total_score != null ? `${r.total_score}/${r.max_score ?? ""}` : r.status ?? ""}
-                          </span>
-                          <span className="text-xs text-muted">{formatDate(r.created_at)}</span>
-                        </div>
+                  <ul className="divide-y divide-rule">
+                    {recent.slice(0, 3).map((row) => (
+                      <li key={row.id}>
+                        <Link
+                          href="/submissions"
+                          className="block px-5 py-3 transition-colors hover:bg-raised"
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="truncate text-sm text-ink">
+                              {titleCase(row.topic_name)}
+                            </span>
+                            <Pill tone={statusTone(row.status)}>
+                              {statusLabel(row.status)}
+                            </Pill>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between gap-3 text-[13px] text-faint">
+                            <span className="num">
+                              {row.total_score != null
+                                ? `${row.total_score} / ${row.max_score ?? "—"}`
+                                : "—"}
+                            </span>
+                            <span className="num">{relativeDate(row.created_at)}</span>
+                          </div>
+                        </Link>
                       </li>
                     ))}
                   </ul>
                 )}
+              </section>
             </div>
           </div>
         </>
       ) : null}
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Action
-          href="/submit"
-          title="Submit work"
-          desc="Type a solution or upload a photo. Get rubric-grounded feedback."
-          accent
-        />
-        <Action
-          href="/mastery"
-          title="Close your gaps"
-          desc="Target the topics holding your mastery back."
-        />
-        <Action
-          href="/assess"
-          title="Take a practice test"
-          desc="Adaptive questions sized to where you actually are."
-        />
-      </div>
     </div>
   );
 }
 
-function Action({
-  href,
-  title,
-  desc,
-  accent,
-}: {
-  href: string;
-  title: string;
-  desc: string;
-  accent?: boolean;
-}) {
+function DashboardSkeleton() {
   return (
-    <a
-      href={href}
-      className={`block rounded-xl border p-4 transition-colors hover:-translate-y-0.5 transition-transform ${
-        accent
-          ? "border-primary bg-primary text-white"
-          : "border-border bg-surface hover:border-primary/40"
-      }`}
-    >
-      <div className="text-sm font-semibold">{title}</div>
-      <p className={`mt-1 text-xs ${accent ? "text-white/80" : "text-muted"}`}>
-        {desc}
-      </p>
-    </a>
+    <div className="space-y-5" aria-hidden="true">
+      <div className="grid grid-cols-2 overflow-hidden rounded-lg border border-line bg-surface lg:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div
+            key={i}
+            className={`px-5 py-4 ${
+              i % 2 === 1 ? "border-l border-line" : ""
+            } ${i > 1 ? "border-t border-line lg:border-t-0 lg:border-l" : ""}`}
+          >
+            <div className="h-3 w-24 rounded-sm bg-active" />
+            <div className="mt-3 h-6 w-14 rounded-sm bg-active" />
+          </div>
+        ))}
+      </div>
+      <div className="grid items-start gap-4 xl:grid-cols-3">
+        <div className="h-80 rounded-lg border border-line bg-surface xl:col-span-2" />
+        <div className="h-64 rounded-lg border border-line bg-surface" />
+      </div>
+    </div>
   );
 }

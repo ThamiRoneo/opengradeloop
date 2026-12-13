@@ -3,6 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import api from "@/lib/api";
+import MasteryTrack, { type TrackTopic } from "@/components/MasteryTrack";
+import { FigureStrip, Notice, PageHead, PanelHead, btn } from "@/components/ui";
+import { pctValue, titleCase } from "@/lib/format";
 
 type TopicSummary = {
   id?: string;
@@ -10,8 +13,16 @@ type TopicSummary = {
   name?: string;
   topic?: string;
   score?: number;
-  n?: number;
+  attempts?: number;
   gap?: boolean;
+  mastered?: boolean;
+  prerequisites?: TrackTopic["prerequisites"];
+  missing_prerequisites?: TrackTopic["missing_prerequisites"];
+  ready?: boolean;
+  threshold?: number;
+  recommended_action?: string;
+  recommended_topic_id?: string;
+  recommended_topic?: string;
 };
 
 const asTopics = (value: unknown): TopicSummary[] => {
@@ -26,10 +37,24 @@ const asTopics = (value: unknown): TopicSummary[] => {
   return [];
 };
 
+function normalise(row: TopicSummary): TrackTopic {
+  return {
+    id: row.topic_id ?? row.id ?? "",
+    name: row.topic ?? row.name ?? "Topic",
+    score: row.score ?? 0,
+    attempts: row.attempts,
+    gap: row.gap,
+    mastered: row.mastered,
+    prerequisites: row.prerequisites,
+    missing_prerequisites: row.missing_prerequisites,
+    ready: row.ready,
+  };
+}
 
 export default function Mastery() {
-  const [data, setData] = useState<TopicSummary[]>([]);
+  const [topics, setTopics] = useState<TopicSummary[] | null>(null);
   const [gaps, setGaps] = useState<TopicSummary[]>([]);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -39,7 +64,12 @@ export default function Mastery() {
     ])
       .then(([d, g]) => {
         if (!alive) return;
-        setData(asTopics(d));
+        if (d === null) {
+          setError(true);
+          setTopics([]);
+          return;
+        }
+        setTopics(asTopics(d));
         setGaps(asTopics(g));
       });
     return () => {
@@ -47,159 +77,215 @@ export default function Mastery() {
     };
   }, []);
 
-  const topics = data;
-  const gapList = gaps;
-
-  const avg = topics.length
-    ? Math.round((topics.reduce((s, t) => s + (t.score ?? 0.5), 0) / topics.length) * 100)
+  const loading = topics === null;
+  const rows = topics ?? [];
+  const track = rows
+    .map(normalise)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const mastered = track.filter((t) => t.score >= 0.75).length;
+  const overall = track.length
+    ? track.reduce((sum, t) => sum + t.score, 0) / track.length
     : 0;
-  const mastered = topics.filter((t) => (t.score ?? 0.5) >= 0.75).length;
+  const gapsSorted = [...(gaps.length ? gaps : rows.filter((t) => t.gap))].sort(
+    (a, b) => (a.score ?? 0) - (b.score ?? 0)
+  );
+  const ready = track
+    .filter((t) => t.ready && t.score < 0.75)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4);
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Mastery</h1>
-        <p className="text-sm text-muted mt-0.5">
-          How you stand on each curriculum topic. Scores update after each graded submission.
-        </p>
-      </div>
+    <div className="space-y-5">
+      <PageHead
+        title="Mastery"
+        sub={
+          track.length
+            ? `${mastered} of ${track.length} topics are at mastery. The tick on each bar marks the 75% line.`
+            : "Scores update after every graded submission."
+        }
+        actions={
+          <Link href="/assess" className={btn("primary")}>
+            Practise
+          </Link>
+        }
+      />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Stat label="Overall" value={`${avg}%`} />
-        <Stat label="Topics mastered" value={mastered} sub={`of ${topics.length} tracked`} />
-        <Stat label="Gap areas" value={gapList.length} sub="needs attention" danger />
-        <Stat label="Submissions" value={topics.reduce((s, t) => s + (t.n ?? 0), 0)} sub="graded" />
-      </div>
+      {error ? (
+        <Notice tone="negative">
+          Couldn&apos;t load mastery right now. Refresh to try again.
+        </Notice>
+      ) : null}
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        <div className="xl:col-span-2 rounded-xl border border-border bg-surface p-4">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold">Topic mastery</h2>
-            <span className="text-xs text-muted">{topics.length} topics</span>
-          </div>
-          <div className="space-y-3">
-            {topics.map((t) => (
-              <TopicRow key={t.id ?? t.topic_id} t={t} />
-            ))}
+      {loading ? (
+        <div className="space-y-5" aria-hidden="true">
+          <div className="h-[97px] rounded-lg border border-line bg-surface" />
+          <div className="grid gap-4 xl:grid-cols-3">
+            <div className="h-96 rounded-lg border border-line bg-surface xl:col-span-2" />
+            <div className="h-72 rounded-lg border border-line bg-surface" />
           </div>
         </div>
+      ) : track.length === 0 ? (
+        <div className="rounded-lg border border-line bg-surface px-5 py-10">
+          <h2 className="text-sm font-semibold text-ink">No mastery record yet</h2>
+          <p className="mt-1 max-w-prose text-sm text-muted">
+            Submit a solution or take a practice test. The first grade sets the
+            starting score for that topic.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Link href="/submit" className={btn("primary")}>
+              Submit work
+            </Link>
+            <Link href="/assess" className={btn("secondary")}>
+              Take a practice test
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <>
+          <FigureStrip
+            items={[
+              {
+                label: "Overall mastery",
+                value: pctValue(overall),
+                suffix: "%",
+                lead: true,
+                note: "across tracked topics",
+              },
+              {
+                label: "Topics mastered",
+                value: mastered,
+                suffix: `of ${track.length}`,
+                note: "at or above 75%",
+              },
+              {
+                label: "Focus areas",
+                value: gapsSorted.length,
+                note: "below the 60% gap line",
+              },
+              {
+                label: "Topics tracked",
+                value: track.length,
+                note: "with a graded attempt",
+              },
+            ]}
+          />
 
-        <div className="rounded-xl border border-border bg-surface p-4">
-          <h2 className="text-sm font-semibold mb-3">Focus areas</h2>
-          {gapList.length === 0 ? (
-            <div className="rounded-lg bg-success/5 border border-success/30 p-4 text-center">
-              <p className="text-sm font-semibold text-success">No gaps found.</p>
-              <p className="mt-1 text-xs text-muted">
-                Keep submitting work to keep this true.
-              </p>
-            </div>
-          ) : (
-            <ul className="space-y-2">
-              {gapList.map((t) => (
-                <li
-                  key={t.id ?? t.topic_id}
-                  className="rounded-lg border border-danger/30 bg-danger/5 p-3"
+          <div className="grid items-start gap-4 xl:grid-cols-3">
+            <section className="overflow-hidden rounded-lg border border-line bg-surface xl:col-span-2">
+              <div className="flex items-center justify-between gap-4 border-b border-rule px-5 py-3">
+                <PanelHead
+                  title="Topic mastery"
+                  meta={`${track.length} topics · tick at 75%`}
+                />
+                <Link
+                  href="/assess"
+                  className="-my-1 inline-flex min-h-8 shrink-0 items-center text-[13px] font-medium text-ink hover:underline"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium">{t.name ?? t.topic}</span>
-                    <span className="text-xs font-semibold text-danger">
-                      {Math.round((t.score ?? 0) * 100)}%
-                    </span>
-                  </div>
-                  <div className="mt-2 h-1.5 w-full rounded-full bg-danger/15">
-                    <div
-                      className="h-full rounded-full bg-danger"
-                      style={{ width: `${Math.round((t.score ?? 0) * 100)}%` }}
-                    />
-                  </div>
-                  <p className="mt-2 text-xs text-muted">
-                    Practice this topic to close the gap.
+                  Generate practice
+                </Link>
+              </div>
+              <MasteryTrack topics={track} showPrerequisites />
+            </section>
+
+            <div className="space-y-4">
+              <section className="overflow-hidden rounded-lg border border-line bg-surface">
+                <div className="border-b border-rule px-5 py-3">
+                  <PanelHead
+                    title="Focus areas"
+                    meta={gapsSorted.length ? "lowest first" : "none below 60%"}
+                  />
+                </div>
+                {gapsSorted.length === 0 ? (
+                  <p className="px-5 py-5 text-sm text-muted">
+                    No gaps found. Keep submitting work to keep this true.
                   </p>
-                  <div className="mt-2 flex flex-wrap gap-3">
-                    <Link
-                      href={`/assess?topic_id=${encodeURIComponent(t.topic_id ?? t.id ?? "")}`}
-                      className="text-xs font-semibold text-primary hover:underline"
-                    >
-                      Practice this topic
-                    </Link>
-                    <Link
-                      href={`/tutor?topic_id=${encodeURIComponent(t.topic_id ?? t.id ?? "")}`}
-                      className="text-xs font-semibold text-primary hover:underline"
-                    >
-                      Ask tutor
-                    </Link>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
+                ) : (
+                  <ul className="divide-y divide-rule">
+                    {gapsSorted.slice(0, 4).map((gap) => {
+                      const id = gap.topic_id ?? gap.id ?? "";
+                      const missing = gap.missing_prerequisites ?? [];
+                      const recommendedId = missing[0]?.topic_id;
+                      const recommendedName =
+                        missing[0]?.name ?? gap.recommended_topic;
+                      return (
+                        <li key={id} className="px-5 py-3.5">
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span className="truncate text-sm font-medium text-ink">
+                              {titleCase(gap.topic ?? gap.name)}
+                            </span>
+                            <span className="num shrink-0 text-[13px] text-faint">
+                              {pctValue(gap.score)}%
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[13px] text-faint">
+                            {recommendedId && recommendedName
+                              ? `Start with ${titleCase(recommendedName)}, the prerequisite holding this topic back.`
+                              : "Prerequisites are met. Practise to raise the score."}
+                          </p>
+                          <div className="mt-2 flex items-center gap-2">
+                            <Link
+                              href={`/assess?topic_id=${encodeURIComponent(
+                                recommendedId ?? id
+                              )}`}
+                              className={btn("secondary", "h-7 px-2.5 text-[13px]")}
+                            >
+                              Practise
+                            </Link>
+                            <Link
+                              href={`/tutor?topic_id=${encodeURIComponent(
+                                recommendedId ?? id
+                              )}`}
+                              className={btn("quiet", "h-7 px-2 text-[13px]")}
+                            >
+                              Tutor
+                            </Link>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
 
-function Stat({
-  label,
-  value,
-  sub,
-  danger,
-}: {
-  label: string;
-  value: string | number;
-  sub?: string;
-  danger?: boolean;
-}) {
-  return (
-    <div className="rounded-xl border border-border bg-surface p-4">
-      <div className="text-xs font-semibold uppercase tracking-wide text-muted">
-        {label}
-      </div>
-      <div
-        className={`mt-2 text-3xl font-bold tracking-tight font-[var(--font-display)] ${
-          danger ? "text-danger" : "text-foreground"
-        }`}
-      >
-        {value}
-      </div>
-      {sub && <div className="mt-1 text-xs text-muted">{sub}</div>}
-    </div>
-  );
-}
-
-function TopicRow({ t }: { t: TopicSummary }) {
-  const score = t.score ?? 0.5;
-  const pct = Math.round(score * 100);
-  const gap = score < 0.4;
-  const building = !gap && score < 0.75;
-  const color = gap ? "bg-danger" : building ? "bg-warning" : "bg-primary";
-  const label = gap ? "Gap" : building ? "Building" : "Mastered";
-
-  return (
-    <div>
-      <div className="flex items-center justify-between mb-1">
-        <span className="text-sm font-medium">{t.name ?? t.topic}</span>
-        <span className="flex items-center gap-2">
-          <span
-            className={`text-xs font-semibold px-1.5 py-0.5 rounded-full ${
-              gap
-                ? "bg-danger/10 text-danger"
-                : building
-                ? "bg-warning/10 text-warning"
-                : "bg-primary/10 text-primary"
-            }`}
-          >
-            {label}
-          </span>
-          <span className="text-xs text-muted">{pct}%</span>
-        </span>
-      </div>
-      <div className="h-2 w-full rounded-full bg-border">
-        <div
-          className={`h-full rounded-full ${color} transition-all duration-500`}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
+              <section className="overflow-hidden rounded-lg border border-line bg-surface">
+                <div className="border-b border-rule px-5 py-3">
+                  <PanelHead title="Ready to study" meta="prerequisites met" />
+                </div>
+                {ready.length === 0 ? (
+                  <p className="px-5 py-5 text-sm text-muted">
+                    Nothing is waiting on practice. Every topic is either
+                    mastered or blocked by a prerequisite.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-rule">
+                    {ready.map((topic) => (
+                      <li
+                        key={topic.id}
+                        className="flex items-center justify-between gap-3 px-5 py-2.5"
+                      >
+                        <span className="truncate text-sm text-ink">
+                          {titleCase(topic.name)}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-3">
+                          <span className="num text-[13px] text-faint">
+                            {pctValue(topic.score)}%
+                          </span>
+                          <Link
+                            href={`/assess?topic_id=${encodeURIComponent(topic.id)}`}
+                            className="-my-1 inline-flex min-h-8 items-center px-1 text-[13px] font-medium text-ink hover:underline"
+                          >
+                            Practise
+                          </Link>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

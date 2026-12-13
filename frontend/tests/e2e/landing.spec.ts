@@ -1,11 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { LandingPage } from "./pages/LandingPage";
-import {
-  FOREGROUND_RGB,
-  PRIMARY_RGB,
-  getLoopColor,
-  getMarkColor,
-} from "./pages/BrandLogo";
+import { PRIMARY_RGB, getLoopColor, getMarkColor } from "./pages/BrandLogo";
 
 test.describe("Landing page", () => {
   let landing: LandingPage;
@@ -33,22 +28,20 @@ test.describe("Landing page", () => {
     expect(await getMarkColor(landing.navBrand)).toBe(PRIMARY_RGB);
   });
 
-  test("footer wordmark has `loop` in primary but mark inherits foreground", async () => {
+  test("footer wordmark keeps `loop` and the mark in primary", async () => {
     await landing.footerBrand.scrollIntoViewIfNeeded();
     await expect(landing.footerBrand).toBeVisible();
 
     expect(await getLoopColor(landing.footerBrand)).toBe(PRIMARY_RGB);
-    // Footer mark has no markClassName, so currentColor = foreground.
-    expect(await getMarkColor(landing.footerBrand)).toBe(FOREGROUND_RGB);
+    expect(await getMarkColor(landing.footerBrand)).toBe(PRIMARY_RGB);
   });
 
   test("nav links point at auth and app routes", async () => {
     await expect(landing.logInLink).toHaveAttribute("href", "/sign-in");
-    await expect(landing.signUpLink).toHaveAttribute("href", "/sign-up");
     await expect(landing.goToAppLink).toHaveAttribute("href", "/dashboard");
   });
 
-  test("Log In navigates to the sign-in page", async ({ page }) => {
+  test("Sign in navigates to the sign-in page", async ({ page }) => {
     await landing.logInLink.click();
     await expect(page).toHaveURL(/\/sign-in(?:\?.*)?$/);
   });

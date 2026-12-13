@@ -1,9 +1,9 @@
 import type { Locator } from "@playwright/test";
 
-/** `--color-primary` from src/app/globals.css (#7C3AED). */
+/** `--color-accent` from src/app/globals.css (#7C3AED). */
 export const PRIMARY_RGB = "rgb(124, 58, 237)";
-/** `--color-foreground` from src/app/globals.css (#1E1B4B). */
-export const FOREGROUND_RGB = "rgb(30, 27, 75)";
+/** `--color-ink` from src/app/globals.css (#14171C). */
+export const FOREGROUND_RGB = "rgb(20, 23, 28)";
 
 /**
  * Computed color of the wordmark's `loop` span inside a BrandLogo link.

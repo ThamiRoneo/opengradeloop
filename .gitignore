@@ -26,3 +26,4 @@ DEMO_PLAN.local.md
 skills-lock.json
 frontend/test-results/
 frontend/playwright-report/
+.taste-skill/

@@ -1,100 +1,169 @@
 import Link from "next/link";
 import Footer from "@/components/Footer";
 import BrandLogo from "@/components/BrandLogo";
+import { btn } from "@/components/ui";
 
-const DEMO = [
-  { label: "Fractions", pct: 92, trend: "up" },
-  { label: "Equations", pct: 78, trend: "up" },
-  { label: "Ratios", pct: 38, trend: "down" },
+const PREVIEW = [
+  { label: "Fractions", pct: 92, mastered: true },
+  { label: "Geometry", pct: 81, mastered: true },
+  { label: "Algebra", pct: 68, mastered: false },
+  { label: "Ratios", pct: 58, mastered: false },
+  { label: "Graphs", pct: 30, mastered: false },
+];
+
+const STEPS = [
+  {
+    kicker: "Grade",
+    title: "Submit a solution",
+    body: "Type the working or photograph the page. The grader marks method, accuracy and explanation against the curriculum rubric.",
+  },
+  {
+    kicker: "Learn",
+    title: "Read the feedback",
+    body: "Criterion-level marks show what held the score back, and the tutor asks the next question instead of handing over the answer.",
+  },
+  {
+    kicker: "Close the gap",
+    title: "Practise what is ready",
+    body: "Mastery updates after every grade. Prerequisites keep the next practice set at the level you can actually work at.",
+  },
 ];
 
 export default function Landing() {
   return (
-    <main className="min-h-screen bg-background">
-      <nav className="border-b border-border/60 bg-surface/80 backdrop-blur">
-        <div className="max-w-6xl mx-auto flex items-center justify-between px-6 py-4">
-          <BrandLogo markClassName="text-primary" />
-          <div className="flex items-center gap-3">
-            <Link href="/sign-in" className="px-3 py-2 text-sm hover:text-primary">Log In</Link>
-            <Link href="/sign-up" className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-600">Sign Up</Link>
-            <Link href="/dashboard" className="rounded-lg border border-border px-4 py-2 text-sm hover:border-primary/40">Go to app</Link>
-          </div>
+    <main className="min-h-screen bg-ground">
+      <header className="border-b border-line bg-surface">
+        <div className="mx-auto flex h-16 max-w-[1120px] items-center justify-between px-6">
+          <BrandLogo />
+          <nav className="flex items-center gap-1 sm:gap-2" aria-label="Site">
+            <Link
+              href="/sign-in"
+              className="inline-flex h-8 items-center rounded-md px-3 text-sm text-muted hover:bg-active hover:text-ink"
+            >
+              Sign in
+            </Link>
+            <Link href="/dashboard" className={btn("primary")}>
+              Open the app
+            </Link>
+          </nav>
         </div>
-      </nav>
+      </header>
 
-      <section className="max-w-6xl mx-auto px-6 py-16 lg:py-24">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+      <section className="mx-auto max-w-[1120px] px-6 pb-16 pt-14 lg:pt-20">
+        <div className="grid items-center gap-12 lg:grid-cols-[1.05fr_0.95fr]">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-primary">Built for K-12 learners</p>
-            <h1 className="mt-3 text-5xl lg:text-6xl font-bold tracking-tight">
-              Math confidence, built one solution at a time.
+            <h1 className="text-balance text-3xl font-semibold leading-[1.1] tracking-[-0.03em] text-ink sm:text-5xl">
+              Every answer marked. Every gap named.
             </h1>
-            <p className="mt-5 text-lg lg:text-xl text-muted max-w-xl">
-              Get rubric-grounded feedback on every answer, see exactly where you&apos;re growing, and close gaps with practice that adapts to you.
+            <p className="mt-5 max-w-xl text-base leading-7 text-muted sm:text-lg">
+              opengradeloop marks K-12 math against the curriculum rubric,
+              tracks mastery topic by topic, and points to the next thing worth
+              practising.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Link href="/sign-up" className="rounded-lg bg-primary px-7 py-3 text-sm font-semibold text-white hover:bg-primary-600 transition-colors shadow-sm">Start learning free</Link>
-              <Link href="#how-it-works" className="rounded-lg border border-border bg-surface px-7 py-3 text-sm font-semibold hover:border-primary/40 transition-colors">See how it works</Link>
+              <Link href="/sign-up" className={btn("primary", "h-10 px-5")}>
+                Start learning free
+              </Link>
+              <Link href="#how-it-works" className={btn("secondary", "h-10 px-5")}>
+                See how it works
+              </Link>
             </div>
-            <p className="mt-4 text-sm text-muted">Built for K-12 learners • No credit card required</p>
+            <p className="mt-4 text-sm text-faint">
+              No credit card. Built for learners and the adults helping them.
+            </p>
           </div>
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-semibold">Mastery preview</h3>
-              <span className="text-xs text-muted">Demo student • Last updated today</span>
+
+          <figure className="overflow-hidden rounded-lg border border-line bg-surface">
+            <figcaption className="flex items-center justify-between border-b border-rule px-5 py-3 text-xs text-faint">
+              <span>Sample record</span>
+              <span className="num">6 topics</span>
+            </figcaption>
+            <div className="px-5 pb-5 pt-4">
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="text-xs text-faint">Overall mastery</span>
+                <span className="num text-3xl font-medium text-ink">
+                  62<span className="text-sm text-faint">%</span>
+                </span>
+              </div>
+              <ul className="mt-4 space-y-3">
+                {PREVIEW.map((topic) => (
+                  <li key={topic.label}>
+                    <div className="flex items-baseline justify-between gap-3 text-sm">
+                      <span className="text-ink">{topic.label}</span>
+                      <span className="num text-xs text-muted">
+                        {topic.pct}%
+                      </span>
+                    </div>
+                    <div className="relative mt-1.5 h-1.5 rounded-full bg-track">
+                      <div
+                        className="h-full rounded-full bg-accent"
+                        style={{ width: `${topic.pct}%` }}
+                      />
+                      <span
+                        className="absolute -top-1 h-3.5 w-px bg-ink/35"
+                        style={{ left: "75%" }}
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
-            <div className="space-y-3">
-              {DEMO.map((d) => (
-                <div key={d.label}>
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium">{d.label}</span>
-                    <span className={d.pct < 50 ? "text-warning font-semibold" : "text-primary font-semibold"}>{d.pct}%</span>
-                  </div>
-                  <div className="mt-1.5 h-2.5 w-full rounded-full bg-border">
-                    <div
-                      className={`h-full rounded-full transition-all ${d.pct < 50 ? "bg-warning" : "bg-primary"}`}
-                      style={{ width: `${d.pct}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+            <div className="flex items-center justify-between gap-3 border-t border-rule px-5 py-3 text-xs">
+              <span className="text-faint">Focus area</span>
+              <span className="text-ink">Graphs · blocked by algebra</span>
             </div>
-            <div className="mt-4 pt-4 border-t border-border/60">
-              <p className="text-xs text-muted">Focus area: <span className="text-warning font-medium">Ratios</span> — practice ready</p>
-            </div>
+          </figure>
+        </div>
+      </section>
+
+      <section id="how-it-works" className="border-y border-line bg-surface">
+        <div className="mx-auto max-w-[1120px] px-6 py-14">
+          <h2 className="text-2xl font-semibold tracking-[-0.02em] text-ink">
+            One loop: mark, learn, close the gap
+          </h2>
+          <div className="mt-8 grid gap-8 border-t border-line pt-8 md:grid-cols-3">
+            {STEPS.map((step, index) => (
+              <div
+                key={step.kicker}
+                className={index > 0 ? "md:border-l md:border-line md:pl-8" : ""}
+              >
+                <div className="text-xs font-medium text-faint">{step.kicker}</div>
+                <h3 className="mt-1 text-base font-medium text-ink">
+                  {step.title}
+                </h3>
+                <p className="mt-2 max-w-sm text-sm leading-6 text-muted">
+                  {step.body}
+                </p>
+              </div>
+            ))}
           </div>
         </div>
       </section>
 
-      <section id="how-it-works" className="max-w-6xl mx-auto px-6 py-16">
-        <div className="text-center max-w-2xl mx-auto">
-          <p className="text-xs font-semibold uppercase tracking-wide text-primary">How it works</p>
-          <h2 className="mt-3 text-3xl lg:text-4xl font-bold tracking-tight">Learn smarter, not harder</h2>
-          <p className="mt-4 text-lg text-muted">Three simple steps to build real math confidence.</p>
-        </div>
-        <div className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-6">
-          <Step number="1" title="Submit your work" desc="Type your solution or upload a photo. Get started in seconds." />
-          <Step number="2" title="Get actionable feedback" desc="Receive rubric-grounded grading with specific suggestions you can actually use." />
-          <Step number="3" title="Track and practice" desc="Watch mastery grow, close gaps with adaptive practice, and ask the tutor when you're stuck." />
-        </div>
-        <div className="mt-10 text-center">
-          <Link href="/sign-up" className="rounded-lg bg-primary px-7 py-3 text-sm font-semibold text-white hover:bg-primary-600 transition-colors shadow-sm">Start learning free</Link>
+      <section className="mx-auto max-w-[1120px] px-6 py-16">
+        <div className="flex flex-wrap items-end justify-between gap-6 border-t border-line pt-10">
+          <div>
+            <h2 className="text-2xl font-semibold tracking-[-0.02em] text-ink">
+              Start with one solution.
+            </h2>
+            <p className="mt-2 max-w-lg text-sm leading-6 text-muted">
+              The first grade sets the baseline. From there, every submission
+              moves one topic and shows the next step.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link href="/sign-up" className={btn("primary", "h-10 px-5")}>
+              Start learning free
+            </Link>
+            <Link href="/dashboard" className={btn("secondary", "h-10 px-5")}>
+              Open the app
+            </Link>
+          </div>
         </div>
       </section>
 
       <Footer />
     </main>
-  );
-}
-
-function Step({ number, title, desc }: { number: string; title: string; desc: string }) {
-  return (
-    <div className="rounded-xl border border-border bg-surface p-6">
-      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">
-        {number}
-      </div>
-      <h3 className="mt-4 text-lg font-semibold">{title}</h3>
-      <p className="mt-2 text-sm text-muted">{desc}</p>
-    </div>
   );
 }

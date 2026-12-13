@@ -12,8 +12,8 @@ test.describe("App shell (sidebar rail)", () => {
     // DemoGate shows "Preparing demo data…" until the demo-token fetch
     // settles (it resolves even when the backend is unavailable), after
     // which the rail renders. Scope to aside: the footer also links
-    // to Dashboard.
-    const dashboardLink = page.locator("aside").getByRole("link", { name: "Dashboard" });
+    // to the overview.
+    const dashboardLink = page.locator("aside").getByRole("link", { name: "Overview" });
     await expect(dashboardLink).toBeVisible();
 
     const railBrand = page.locator('aside a[href="/"]').first();
@@ -27,11 +27,11 @@ test.describe("App shell (sidebar rail)", () => {
   test("rail nav links point at app routes", async ({ page }) => {
     await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
     await expect(
-      page.locator("aside").getByRole("link", { name: "Dashboard" }),
+      page.locator("aside").getByRole("link", { name: "Overview" }),
     ).toBeVisible();
 
     const rail = page.locator("aside nav");
-    await expect(rail.getByRole("link", { name: "Submit" })).toHaveAttribute("href", "/submit");
+    await expect(rail.getByRole("link", { name: "Submit work" })).toHaveAttribute("href", "/submit");
     await expect(rail.getByRole("link", { name: "Mastery" })).toHaveAttribute("href", "/mastery");
     await expect(rail.getByRole("link", { name: "Practice" })).toHaveAttribute("href", "/assess");
     await expect(rail.getByRole("link", { name: "Tutor" })).toHaveAttribute("href", "/tutor");

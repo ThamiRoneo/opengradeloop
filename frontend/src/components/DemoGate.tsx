@@ -31,8 +31,9 @@ export default function DemoGate({
 
   if (!ready) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted">
-        Preparing demo data…
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-ground px-4">
+        <div className="h-6 w-6 rounded-full border-2 border-line border-t-ink" aria-hidden="true" />
+        <p className="text-sm text-muted">Opening your workspace…</p>
       </div>
     );
   }
@@ -42,9 +43,9 @@ export default function DemoGate({
       {demoMode && (
         <div
           role="status"
-          className="bg-primary px-4 py-1.5 text-center text-xs font-medium text-white"
+          className="border-b border-line bg-ink px-4 py-1.5 text-center text-xs font-medium text-surface"
         >
-          Demo mode — sample data
+          Demo mode · sample progress
         </div>
       )}
       {children}
