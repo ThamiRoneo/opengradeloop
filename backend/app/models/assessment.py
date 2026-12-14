@@ -26,6 +26,7 @@ class AssessmentItem(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     assessment_id = Column(UUID(as_uuid=True), ForeignKey("assessments.id"))
+    topic_id = Column(UUID(as_uuid=True), ForeignKey("topics.id"), nullable=True)
     question_text = Column(String)
     choices = Column(JSON)
     correct_answer = Column(String)
@@ -33,4 +34,5 @@ class AssessmentItem(Base):
 
     __table_args__ = (
         Index('idx_assessment_items_assessment', 'assessment_id'),
+        Index('idx_assessment_items_topic', 'topic_id'),
     )

@@ -13,9 +13,16 @@ type Question = {
 
 type Result = {
   item_id: string;
+  topic_id?: string | null;
   correct: boolean;
   correct_answer: string;
   explanation?: string;
+};
+
+type MasteryUpdate = {
+  topic_id: string;
+  score: number;
+  attempts: number;
 };
 
 type SubmitResponse = {
@@ -23,6 +30,7 @@ type SubmitResponse = {
   total: number;
   percentage: number;
   results: Result[];
+  mastery_updates?: MasteryUpdate[];
 };
 
 type Topic = {
@@ -143,6 +151,15 @@ export default function Assess() {
     }
   }
 
+  async function refreshTopics() {
+    try {
+      const res = await api.get("/mastery/");
+      setTopics(Array.isArray(res.data?.data) ? res.data.data : []);
+    } catch {
+      // Keep the topics already on screen if the refresh fails.
+    }
+  }
+
   async function submit() {
     if (!assessmentId || answered < items.length) return;
     setSubmitting(true);
@@ -153,6 +170,7 @@ export default function Assess() {
       });
       setResult(res.data as SubmitResponse);
       setSubmitted(true);
+      void refreshTopics();
     } catch (e: unknown) {
       showError(apiErrorMessage(e, "Couldn't submit your answers. Try again."));
     } finally {
