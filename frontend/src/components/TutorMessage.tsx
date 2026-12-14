@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 
@@ -322,6 +323,76 @@ function renderMath(tex: string, display: boolean): string | null {
   }
 }
 
+type EmphasisMatch = {
+  start: number;
+  end: number;
+  inner: string;
+  kind: "bold" | "italic";
+};
+
+function findEmphasis(text: string, from: number): EmphasisMatch | null {
+  for (let i = from; i < text.length; i++) {
+    const marker = text.startsWith("**", i)
+      ? "**"
+      : text.startsWith("__", i)
+        ? "__"
+        : text[i] === "*" || text[i] === "_"
+          ? text[i]
+          : "";
+    if (!marker) continue;
+
+    const isBold = marker.length === 2;
+    const prev = i > 0 ? text[i - 1] : "";
+    const next = text[i + marker.length] ?? "";
+    if (!next || /\s/.test(next)) continue;
+    if (!isBold) {
+      // Single markers only open at a word boundary, so multiplication
+      // such as "2 * 3" and snake_case words stay literal.
+      if (prev && !/[\s(\[{"']/.test(prev)) continue;
+      if (marker === "_" && prev && /[\w]/.test(prev)) continue;
+    }
+
+    const close = text.indexOf(marker, i + marker.length);
+    if (close < 0) continue;
+    const inner = text.slice(i + marker.length, close);
+    if (!inner || inner.includes("\n")) continue;
+    if (/\s/.test(inner[0]) || /\s/.test(inner[inner.length - 1])) continue;
+    if (!isBold && !/[A-Za-z]/.test(inner)) continue;
+
+    return { start: i, end: close + marker.length, inner, kind: isBold ? "bold" : "italic" };
+  }
+  return null;
+}
+
+/** Render **bold** / *italic* in plain-text segments as real emphasis. */
+function formatTextSegment(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  let key = 0;
+  while (cursor < text.length) {
+    const match = findEmphasis(text, cursor);
+    if (!match) break;
+    if (match.start > cursor) {
+      nodes.push(<span key={key++}>{text.slice(cursor, match.start)}</span>);
+    }
+    const inner = formatTextSegment(match.inner);
+    nodes.push(
+      match.kind === "bold" ? (
+        <strong key={key++} className="font-semibold text-ink">
+          {inner}
+        </strong>
+      ) : (
+        <em key={key++}>{inner}</em>
+      ),
+    );
+    cursor = match.end;
+  }
+  if (cursor < text.length) {
+    nodes.push(<span key={key++}>{text.slice(cursor)}</span>);
+  }
+  return nodes;
+}
+
 export default function TutorMessage({ content }: { content: string }) {
   const segments = parseSegments(content);
 
@@ -329,12 +400,12 @@ export default function TutorMessage({ content }: { content: string }) {
     <>
       {segments.map((segment, index) => {
         if (segment.type === "text") {
-          return <span key={index}>{segment.content}</span>;
+          return <span key={index}>{formatTextSegment(segment.content)}</span>;
         }
 
         const html = renderMath(segment.content, segment.display);
         if (!html) {
-          return <span key={index}>{deLatex(segment.content)}</span>;
+          return <span key={index}>{formatTextSegment(deLatex(segment.content))}</span>;
         }
 
         return (

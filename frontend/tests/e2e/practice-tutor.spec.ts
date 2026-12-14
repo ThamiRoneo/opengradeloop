@@ -163,6 +163,79 @@ test("tutor renders visual demonstrations from structured specs", async ({ page 
   expect(bodyText).not.toContain("```visual");
 });
 
+test("tutor renders markdown emphasis instead of literal asterisks", async ({ page }) => {
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        { role: "user", content: "Help me solve an equation" },
+        {
+          role: "assistant",
+          content: "Solve **2x** + 3 = 7 and check *each* step. Note 2 * 3 = 6 stays as times.",
+        },
+      ]),
+    }),
+  );
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+
+  await expect(page.locator("strong").first()).toHaveText("2x");
+  await expect(page.locator("em").first()).toHaveText("each");
+  const bodyText = await page.evaluate(() => document.body.innerText);
+  expect(bodyText).not.toContain("**2x**");
+  expect(bodyText).toContain("2 * 3 = 6");
+});
+
+test("submission feedback renders markdown emphasis instead of literal asterisks", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/submissions/**", async (route) => {
+    const url = route.request().url();
+    if (url.includes("/mark")) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          total_score: 8,
+          max_score: 10,
+          feedback: "**Good method** overall. *Check* the sign in 2 * 3.",
+          scores: [
+            { name: "Method", score: 4, max: 5, comment: "**Working** is clear." },
+          ],
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: [
+          {
+            id: "sub-1",
+            topic_name: "Algebra",
+            status: "graded",
+            total_score: 8,
+            max_score: 10,
+            created_at: "2026-12-14T10:00:00Z",
+          },
+        ],
+        pagination: { page: 1, total_pages: 1, total_items: 1 },
+      }),
+    });
+  });
+
+  await page.goto("/submissions", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: /Algebra/ }).click();
+
+  await expect(page.locator("strong").first()).toHaveText("Good method");
+  const bodyText = await page.evaluate(() => document.body.innerText);
+  expect(bodyText).not.toContain("**Good method**");
+  expect(bodyText).toContain("2 * 3");
+});
+
 test("tutor renders undelimited LaTeX readably across topic areas", async ({ page }) => {
   await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
   await page.route("**/api/v1/tutor/history", (route) =>
