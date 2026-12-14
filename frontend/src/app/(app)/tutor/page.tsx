@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import api, { API_BASE, getAuthHeaders } from "@/lib/api";
+import TutorMessage from "@/components/TutorMessage";
 import { Notice, PageHead, btn } from "@/components/ui";
 import { pctValue, titleCase } from "@/lib/format";
 
@@ -13,6 +14,9 @@ type Topic = {
   ready?: boolean;
   missing_prerequisites?: { name: string }[];
 };
+
+const WELCOME_MESSAGE =
+  "I'm your math tutor. Bring me a problem and I'll ask the questions that get you to the answer yourself.";
 
 const SUGGESTIONS = [
   "Help me solve 3x + 5 = 20",
@@ -27,11 +31,11 @@ export default function Tutor() {
   >([
     {
       role: "assistant",
-      content:
-        "I'm your math tutor. Bring me a problem and I'll ask the questions that get you to the answer yourself.",
+      content: WELCOME_MESSAGE,
     },
   ]);
   const [msg, setMsg] = useState("");
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -66,11 +70,43 @@ export default function Tutor() {
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    api
+      .get("/tutor/history")
+      .then((res) => {
+        if (!alive) return;
+        const raw: unknown = Array.isArray(res.data) ? res.data : res.data?.messages;
+        const cleaned: { role: "user" | "assistant"; content: string }[] = Array.isArray(raw)
+          ? raw.flatMap((item) => {
+              if (!item || typeof item !== "object") return [];
+              const { role, content } = item as { role?: unknown; content?: unknown };
+              return (role === "user" || role === "assistant") && typeof content === "string"
+                ? [{ role, content }]
+                : [];
+            })
+          : [];
+        if (cleaned.length > 0) {
+          setMessages(cleaned);
+        }
+      })
+      .catch(() => {
+        // Keep the welcome state if history is unavailable; sending still
+        // uses the backend's server-side session memory.
+      })
+      .finally(() => {
+        if (alive) setHistoryLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, streaming]);
 
   async function send() {
-    if (!msg.trim() || loading) return;
+    if (!msg.trim() || loading || !historyLoaded) return;
     const userMsg = msg.trim();
     setMessages((m) => [...m, { role: "user", content: userMsg }]);
     setMsg("");
@@ -157,7 +193,8 @@ export default function Tutor() {
 
   const activeTopic = topics.find((t) => t.topic_id === topicId);
   const missing = activeTopic?.missing_prerequisites ?? [];
-  const untouched = messages.length <= 1;
+  const untouched =
+    messages.length === 1 && messages[0].content === WELCOME_MESSAGE;
 
   return (
     <div className="space-y-4">
@@ -223,7 +260,11 @@ export default function Tutor() {
                     <div className="max-w-[88%]">
                       <div className="mb-1 text-[13px] font-medium text-faint">Tutor</div>
                       <div className="whitespace-pre-wrap rounded-lg border border-line bg-raised px-3.5 py-2.5 text-sm leading-6 text-ink">
-                        {m.content || <span className="text-faint">Writing a reply…</span>}
+                        {m.content ? (
+                          <TutorMessage content={m.content} />
+                        ) : (
+                          <span className="text-faint">Writing a reply…</span>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -273,14 +314,14 @@ export default function Tutor() {
               }
             }}
             placeholder="Ask about the step you're stuck on…"
-            disabled={loading}
+            disabled={loading || !historyLoaded}
             aria-label="Message the tutor"
             className="h-10 min-w-0 flex-1 rounded-md border border-control bg-surface px-3 text-sm text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-60"
           />
           <button
             type="button"
             onClick={send}
-            disabled={loading || !msg.trim()}
+            disabled={loading || !historyLoaded || !msg.trim()}
             className={btn("primary", "h-10 px-4")}
           >
             {streaming ? "Replying…" : "Send"}

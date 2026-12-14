@@ -70,3 +70,41 @@ def test_tutor_stream_reports_llm_failure_honestly(monkeypatch):
 
     assert response.status_code == 200
     assert "cannot reach the tutor" in response.text
+
+
+def test_tutor_history_returns_clean_messages_for_authenticated_user(monkeypatch):
+    stored = {
+        "tutor:demo-user:default": [
+            {"role": "user", "content": "Help me solve 2x = 10"},
+            {"role": "system", "content": "You are a tutor"},
+            {"role": "assistant", "content": 123},
+            "not a message",
+            {"role": "assistant", "content": "What happens if you divide both sides by 2?"},
+        ]
+    }
+    monkeypatch.setattr(
+        tutor_module.session_service, "get", lambda key: stored.get(key)
+    )
+
+    try:
+        response = _client().get("/api/v1/tutor/history")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"role": "user", "content": "Help me solve 2x = 10"},
+        {"role": "assistant", "content": "What happens if you divide both sides by 2?"},
+    ]
+
+
+def test_tutor_history_is_empty_without_a_saved_session(monkeypatch):
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: None)
+
+    try:
+        response = _client().get("/api/v1/tutor/history")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == []

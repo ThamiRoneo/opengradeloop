@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import api from "@/lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import api, { apiErrorMessage } from "@/lib/api";
 import { Notice, PageHead, PanelHead, Pill, btn } from "@/components/ui";
 import { pctValue, titleCase } from "@/lib/format";
 
@@ -35,6 +35,7 @@ type Topic = {
 };
 
 const QUESTION_COUNT = 5;
+const ERROR_DISMISS_MS = 15_000;
 
 const SET_STEPS = [
   {
@@ -58,7 +59,8 @@ export default function Assess() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [result, setResult] = useState<SubmitResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ id: number; message: string } | null>(null);
+  const errorSeqRef = useRef(0);
   const [assessmentId, setAssessmentId] = useState<string | null>(null);
   const [topics, setTopics] = useState<Topic[] | null>(null);
   const [topicId, setTopicId] = useState("");
@@ -84,6 +86,17 @@ export default function Assess() {
         setTopics([]);
       });
   }, []);
+
+  useEffect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => setError(null), ERROR_DISMISS_MS);
+    return () => clearTimeout(timer);
+  }, [error]);
+
+  function showError(message: string) {
+    errorSeqRef.current += 1;
+    setError({ id: errorSeqRef.current, message });
+  }
 
   const selectedTopic = useMemo(
     () => (topics ?? []).find((topic) => topic.topic_id === topicId),
@@ -122,11 +135,7 @@ export default function Assess() {
         typeof res.data?.assessment_id === "string" ? res.data.assessment_id : null
       );
     } catch (e: unknown) {
-      const detail =
-        typeof e === "object" && e !== null && "response" in e
-          ? (e as { response?: { data?: { detail?: string } } }).response?.data?.detail
-          : undefined;
-      setError(detail || "Couldn't generate practice questions. Try again.");
+      showError(apiErrorMessage(e, "Couldn't generate practice questions. Try again."));
       setItems([]);
       setAssessmentId(null);
     } finally {
@@ -145,11 +154,7 @@ export default function Assess() {
       setResult(res.data as SubmitResponse);
       setSubmitted(true);
     } catch (e: unknown) {
-      const detail =
-        typeof e === "object" && e !== null && "response" in e
-          ? (e as { response?: { data?: { detail?: string } } }).response?.data?.detail
-          : undefined;
-      setError(detail || "Couldn't submit your answers. Try again.");
+      showError(apiErrorMessage(e, "Couldn't submit your answers. Try again."));
     } finally {
       setSubmitting(false);
     }
@@ -173,7 +178,7 @@ export default function Assess() {
         sub="Five questions at the level your record says you can work at. Every answer moves that topic's mastery score."
       />
 
-      {error ? <Notice tone="negative">{error}</Notice> : null}
+      {error ? <Notice tone="negative">{error.message}</Notice> : null}
 
       {!hasSet ? (
         <section className="overflow-hidden rounded-lg border border-line bg-surface">

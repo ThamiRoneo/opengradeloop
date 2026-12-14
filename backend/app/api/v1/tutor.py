@@ -2,7 +2,7 @@ import re
 from typing import Optional
 
 import json
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
@@ -39,6 +39,11 @@ class ChatReq(BaseModel):
     topic_id: Optional[str] = None
 
 
+class HistoryMessage(BaseModel):
+    role: str
+    content: str
+
+
 def _session_key(user_sub: str, session_id: Optional[str]) -> str:
     # Namespace by authenticated user so clients cannot spoof another
     # user's session by passing their id as session_id.
@@ -46,6 +51,20 @@ def _session_key(user_sub: str, session_id: Optional[str]) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
         sid = "default"
     return f"tutor:{user_sub}:{sid}"
+
+
+def _clean_history(raw) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role in {"user", "assistant"} and isinstance(content, str):
+            cleaned.append({"role": role, "content": content})
+    return cleaned[-10:]
 
 
 def _student_context(db: Session, user_sub: str, topic_id: Optional[str], message: str) -> str:
@@ -110,14 +129,22 @@ def _student_context(db: Session, user_sub: str, topic_id: Optional[str], messag
     return "\n\n".join(parts)
 
 
+@router.get("/history", response_model=list[HistoryMessage])
+def get_history(
+    session_id: Optional[str] = Query(default=None, max_length=80),
+    user=Depends(get_current_user),
+):
+    user_sub = str(user.get("sub") or "anon")
+    key = _session_key(user_sub, session_id)
+    return _clean_history(session_service.get(key))
+
+
 @router.post("/chat")
 @rate_limit(max_requests=30, window_seconds=60)
 async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), user=Depends(get_current_user)):
     user_sub = str(user.get("sub") or "anon")
     key = _session_key(user_sub, req.session_id)
-    history = session_service.get(key) or []
-    if not isinstance(history, list):
-        history = []
+    history = _clean_history(session_service.get(key))
     history.append({"role": "user", "content": req.message})
 
     try:
