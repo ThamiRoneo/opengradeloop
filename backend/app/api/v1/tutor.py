@@ -267,6 +267,87 @@ def _extract_visual(assistant_text: str) -> tuple[str, Optional[dict]]:
     return text, _validate_visual(parsed)
 
 
+def _looks_like_ascii_drawing(block: str) -> bool:
+    if "+---" in block:
+        return True
+    if any(ch in block for ch in "█▓▒■"):
+        return True
+    if re.search(r"\|\s*[Xx]\s*\|", block):
+        return True
+    compact = [ch for ch in block if not ch.isspace()]
+    if compact:
+        non_alnum = sum(1 for ch in compact if not ch.isalnum())
+        if non_alnum / len(compact) > 0.45:
+            return True
+    return False
+
+
+_FENCED_BLOCK_RE = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
+
+
+def _remove_fenced_blocks(text: str, *, strip_all: bool = False) -> str:
+    if "```" not in text:
+        return text
+
+    def _repl(match):
+        if strip_all or _looks_like_ascii_drawing(match.group(1)):
+            return ""
+        return match.group(0)
+
+    result = _FENCED_BLOCK_RE.sub(_repl, text)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip()
+
+
+_VISUAL_REQUEST_RE = re.compile(
+    r"\b(show|draw|graph|plot|illustrate|demonstrate|visual|visualise|visualize|diagram|picture)\b",
+    re.IGNORECASE,
+)
+
+_VISUAL_ONLY_PROMPT = (
+    "You convert a math tutor reply into at most one visual specification for "
+    "a student who learns visually. Return ONLY one JSON object: a visual "
+    "spec matching one of these schemas, or {\"type\":\"none\"} if none fits. "
+    "Schemas: steps {\"type\":\"steps\",\"steps\":[{\"expression\":\"3/4 x + 2 = 8\","
+    "\"note\":\"subtract 2 from both sides\"}]}; "
+    "fraction {\"type\":\"fraction\",\"numerator\":3,\"denominator\":4}; "
+    "number_line {\"type\":\"number_line\",\"min\":0,\"max\":1,\"step\":0.25,"
+    "\"points\":[{\"value\":0.75,\"label\":\"3/4\"}]}; "
+    "graph linear {\"type\":\"graph\",\"kind\":\"linear\",\"m\":2,\"c\":1,"
+    "\"x_min\":-5,\"x_max\":5,\"points\":[{\"x\":0,\"y\":1,\"label\":\"(0,1)\"}]}; "
+    "graph quadratic {\"type\":\"graph\",\"kind\":\"quadratic\",\"a\":1,\"b\":0,"
+    "\"c\":-4,\"x_min\":-5,\"x_max\":5}; "
+    "percent {\"type\":\"percent\",\"percent\":25}; "
+    "ratio {\"type\":\"ratio\",\"left\":2,\"right\":3,\"left_segments\":2,"
+    "\"right_segments\":3}; "
+    "shape {\"type\":\"shape\",\"shape\":\"rectangle\",\"width\":6,\"height\":4}. "
+    "Use the numbers from the tutor reply exactly. Do not explain."
+)
+
+
+async def _second_pass_visual(user_message: str, tutor_text: str) -> Optional[dict]:
+    try:
+        result = await llm_client.chat_json(
+            [
+                {"role": "system", "content": _VISUAL_ONLY_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Student asked: {user_message}\n"
+                        f"Tutor reply:\n{tutor_text[:2000]}"
+                    ),
+                },
+            ],
+            model=settings.LLM_MODEL_TUTOR,
+            temperature=0.0,
+        )
+    except Exception:
+        return None
+    if not isinstance(result, dict) or result.get("type") == "none":
+        return None
+    return _validate_visual(result)
+
+
 def _student_context(db: Session, user_sub: str, topic_id: Optional[str], message: str) -> str:
     parts = []
 
@@ -367,6 +448,8 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
         assistant_text = ""
         sent_upto = 0
         in_visual = False
+        in_fence = False
+        fence_start: Optional[int] = None
         failed = False
         try:
             async for token in llm_client.stream_chat(
@@ -375,18 +458,40 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
                 assistant_text += token
                 if in_visual:
                     continue
-                marker_idx = assistant_text.find(VISUAL_MARKER)
-                if marker_idx >= 0:
-                    if marker_idx > sent_upto:
-                        yield f"data: {json.dumps({'token': assistant_text[sent_upto:marker_idx]})}\n\n"
-                    sent_upto = marker_idx
-                    in_visual = True
-                    continue
-                # Hold back a tail that could be a split visual marker.
-                safe_end = len(assistant_text) - (len(VISUAL_MARKER) - 1)
-                if safe_end > sent_upto:
-                    yield f"data: {json.dumps({'token': assistant_text[sent_upto:safe_end]})}\n\n"
-                    sent_upto = safe_end
+                while True:
+                    search_from = (fence_start + 3) if in_fence and fence_start is not None else sent_upto
+                    fence_idx = assistant_text.find("```", search_from)
+                    if fence_idx < 0:
+                        if not in_fence:
+                            # Hold back a tail that could be a split fence.
+                            safe_end = len(assistant_text) - 2
+                            if safe_end > sent_upto:
+                                yield f"data: {json.dumps({'token': assistant_text[sent_upto:safe_end]})}\n\n"
+                                sent_upto = safe_end
+                        break
+                    if not in_fence:
+                        remaining = assistant_text[fence_idx:]
+                        if len(remaining) < len(VISUAL_MARKER) and VISUAL_MARKER.startswith(remaining):
+                            break
+                        if remaining.startswith(VISUAL_MARKER):
+                            if fence_idx > sent_upto:
+                                yield f"data: {json.dumps({'token': assistant_text[sent_upto:fence_idx]})}\n\n"
+                            sent_upto = fence_idx
+                            in_visual = True
+                            break
+                        if fence_idx > sent_upto:
+                            yield f"data: {json.dumps({'token': assistant_text[sent_upto:fence_idx]})}\n\n"
+                            sent_upto = fence_idx
+                        fence_start = fence_idx
+                        in_fence = True
+                        continue
+                    # Closing fence of a generic block: drop ASCII drawings.
+                    block = assistant_text[fence_start : fence_idx + 3]
+                    if not _looks_like_ascii_drawing(block):
+                        yield f"data: {json.dumps({'token': block})}\n\n"
+                    sent_upto = fence_idx + 3
+                    fence_start = None
+                    in_fence = False
         except Exception:
             failed = True
             assistant_text = (
@@ -400,9 +505,18 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
             clean_text = assistant_text
         else:
             clean_text, visual = _extract_visual(assistant_text)
+            if in_fence and not in_visual:
+                tail = assistant_text[sent_upto:]
+                if tail and not _looks_like_ascii_drawing(tail):
+                    yield f"data: {json.dumps({'token': tail})}\n\n"
+                sent_upto = len(assistant_text)
             if not in_visual and sent_upto < len(assistant_text):
                 yield f"data: {json.dumps({'token': assistant_text[sent_upto:]})}\n\n"
+            clean_text = _remove_fenced_blocks(clean_text, strip_all=False)
+            if visual is None and _VISUAL_REQUEST_RE.search(req.message) and clean_text.strip():
+                visual = await _second_pass_visual(req.message, clean_text)
             if visual is not None:
+                clean_text = _remove_fenced_blocks(clean_text, strip_all=True)
                 yield f"data: {json.dumps({'visual': visual})}\n\n"
 
         if assistant_text:

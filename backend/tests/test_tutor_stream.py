@@ -208,3 +208,115 @@ def test_system_prompt_forbids_ascii_drawings_and_requires_visual_blocks():
     assert "ASCII" in prompt
     assert "only code fence allowed" in prompt
     assert "MUST include the matching visual block" in prompt
+
+
+def _stub_session_service(monkeypatch, stored):
+    monkeypatch.setattr(
+        tutor_module.session_service, "get", lambda key: stored.get(key)
+    )
+    monkeypatch.setattr(
+        tutor_module.session_service,
+        "set",
+        lambda key, value, ttl=3600: stored.__setitem__(key, value),
+    )
+
+
+def test_second_pass_visual_replaces_ascii_bar_when_student_asks_to_be_shown(monkeypatch):
+    stored = {}
+    chat_json_calls = []
+
+    async def fake_stream(messages, model=None):
+        yield "Here you go:\n"
+        yield "```text\n+---+---+\n| X |   |\n+---+---+\n```\n"
+        yield "What fraction is shaded?"
+
+    async def fake_chat_json(messages, model=None, temperature=0.2):
+        chat_json_calls.append(messages)
+        return {"type": "fraction", "numerator": 1, "denominator": 4}
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(tutor_module.llm_client, "chat_json", fake_chat_json)
+    _stub_session_service(monkeypatch, stored)
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat",
+            json={"message": "Please show me 3/4 as a fraction bar, then ask me what part is shaded."},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    streamed_text = _sse_text(response.text)
+    assert "+---" not in streamed_text
+    assert "```" not in streamed_text
+    assert "Here you go:" in streamed_text
+    assert "What fraction is shaded?" in streamed_text
+    assert len(chat_json_calls) == 1
+
+    visuals = [event["visual"] for event in _sse_events(response.text) if "visual" in event]
+    assert len(visuals) == 1
+    assert visuals[0]["type"] == "fraction"
+
+    saved = stored["tutor:demo-user:default"][-1]
+    assert "+---" not in saved["content"]
+    assert saved["visual"]["type"] == "fraction"
+
+
+def test_second_pass_none_still_strips_ascii_fence_without_visual(monkeypatch):
+    stored = {}
+
+    async def fake_stream(messages, model=None):
+        yield "Here you go:\n"
+        yield "```text\n+---+---+\n| X |   |\n+---+---+\n```\n"
+        yield "What fraction is shaded?"
+
+    async def fake_chat_json(messages, model=None, temperature=0.2):
+        return {"type": "none"}
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(tutor_module.llm_client, "chat_json", fake_chat_json)
+    _stub_session_service(monkeypatch, stored)
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat",
+            json={"message": "Please show me 3/4 as a fraction bar"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert "+---" not in _sse_text(response.text)
+    assert '"visual"' not in response.text
+    saved = stored["tutor:demo-user:default"][-1]
+    assert saved["content"] == "Here you go:\n\nWhat fraction is shaded?"
+    assert "visual" not in saved
+
+
+def test_no_second_pass_without_visual_request(monkeypatch):
+    stored = {}
+    calls = []
+
+    async def fake_stream(messages, model=None):
+        yield "Fractions are equal parts of a whole. "
+        yield "How many equal parts can you see in a pizza shared by four friends?"
+
+    async def fake_chat_json(messages, model=None, temperature=0.2):
+        calls.append(messages)
+        return {"type": "fraction", "numerator": 1, "denominator": 4}
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(tutor_module.llm_client, "chat_json", fake_chat_json)
+    _stub_session_service(monkeypatch, stored)
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat", json={"message": "Explain fractions simply"}
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert calls == []
+    assert '"visual"' not in response.text
