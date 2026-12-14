@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from app.api.v1 import tutor as tutor_module
@@ -15,6 +17,18 @@ def _client():
     app.dependency_overrides[get_current_user] = lambda: {"sub": "demo-user"}
     app.dependency_overrides[get_db] = lambda: _StubSession()
     return TestClient(app)
+
+
+def _sse_events(text):
+    events = []
+    for line in text.splitlines():
+        if line.startswith("data: ") and line[6:] != "[DONE]":
+            events.append(json.loads(line[6:]))
+    return events
+
+
+def _sse_text(text):
+    return "".join(event["token"] for event in _sse_events(text) if "token" in event)
 
 
 def test_tutor_streams_llm_tokens_and_saves_history(monkeypatch):
@@ -44,8 +58,7 @@ def test_tutor_streams_llm_tokens_and_saves_history(monkeypatch):
         app.dependency_overrides.clear()
 
     assert response.status_code == 200
-    assert "Let's " in response.text
-    assert "reason together." in response.text
+    assert _sse_text(response.text) == "Let's reason together."
     assert "[DONE]" in response.text
     history = stored["tutor:demo-user:default"]
     assert history[-1]["role"] == "assistant"
@@ -93,8 +106,12 @@ def test_tutor_history_returns_clean_messages_for_authenticated_user(monkeypatch
 
     assert response.status_code == 200
     assert response.json() == [
-        {"role": "user", "content": "Help me solve 2x = 10"},
-        {"role": "assistant", "content": "What happens if you divide both sides by 2?"},
+        {"role": "user", "content": "Help me solve 2x = 10", "visual": None},
+        {
+            "role": "assistant",
+            "content": "What happens if you divide both sides by 2?",
+            "visual": None,
+        },
     ]
 
 
@@ -108,3 +125,79 @@ def test_tutor_history_is_empty_without_a_saved_session(monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == []
+
+
+def test_tutor_visual_block_is_extracted_validated_and_persisted(monkeypatch):
+    stored = {}
+
+    async def fake_stream(messages, model=None):
+        yield "Look at this bar. "
+        yield "```vis"
+        yield 'ual\n{"type": "fraction", "numerator": 3, "denominator": 4}\n```'
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(
+        tutor_module.session_service, "get", lambda key: stored.get(key)
+    )
+    monkeypatch.setattr(
+        tutor_module.session_service,
+        "set",
+        lambda key, value, ttl=3600: stored.__setitem__(key, value),
+    )
+
+    try:
+        client = _client()
+        response = client.post(
+            "/api/v1/tutor/chat", json={"message": "Show me three quarters"}
+        )
+        history_response = client.get("/api/v1/tutor/history")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert _sse_text(response.text) == "Look at this bar. "
+    assert "```visual" not in response.text
+    visuals = [event["visual"] for event in _sse_events(response.text) if "visual" in event]
+    assert len(visuals) == 1
+    assert visuals[0]["type"] == "fraction"
+
+    saved = stored["tutor:demo-user:default"][-1]
+    assert saved["role"] == "assistant"
+    assert saved["content"] == "Look at this bar."
+    assert saved["visual"]["type"] == "fraction"
+    assert saved["visual"]["numerator"] == 3
+    assert saved["visual"]["denominator"] == 4
+
+    assert history_response.status_code == 200
+    last = history_response.json()[-1]
+    assert last["visual"]["type"] == "fraction"
+    assert last["visual"]["numerator"] == 3
+
+
+def test_tutor_invalid_visual_block_is_dropped_and_text_kept(monkeypatch):
+    stored = {}
+
+    async def fake_stream(messages, model=None):
+        yield "Text first. "
+        yield '```visual\n{"type": "fraction", "numerator": 9, "denominator": 4}\n```'
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(
+        tutor_module.session_service, "get", lambda key: stored.get(key)
+    )
+    monkeypatch.setattr(
+        tutor_module.session_service,
+        "set",
+        lambda key, value, ttl=3600: stored.__setitem__(key, value),
+    )
+
+    try:
+        response = _client().post("/api/v1/tutor/chat", json={"message": "Show me 9/4"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert _sse_text(response.text).strip() == "Text first."
+    assert '"visual"' not in response.text
+    saved = stored["tutor:demo-user:default"][-1]
+    assert saved == {"role": "assistant", "content": "Text first."}
