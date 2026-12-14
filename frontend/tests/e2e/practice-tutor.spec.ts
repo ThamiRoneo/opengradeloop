@@ -94,6 +94,40 @@ test("practice submit refreshes mastery topics", async ({ page }) => {
   await expect.poll(() => masteryCalls).toBeGreaterThanOrEqual(2);
 });
 
+test("tutor renders undelimited LaTeX readably across topic areas", async ({ page }) => {
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        { role: "user", content: "Help with algebra" },
+        {
+          role: "assistant",
+          content: "Solve \\frac{3}{4}x + 2 = 8 one step at a time.",
+        },
+        { role: "user", content: "And geometry?" },
+        { role: "assistant", content: "The area is A = \\pi r^2." },
+        { role: "user", content: "What about graphs?" },
+        { role: "assistant", content: "Shade where y \\leq 2x + 1." },
+        { role: "user", content: "And percentages?" },
+        { role: "assistant", content: "What is 25\\% of 80?" },
+      ]),
+    }),
+  );
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+
+  await expect(page.locator(".katex").first()).toBeVisible();
+  expect(await page.locator(".katex").count()).toBeGreaterThanOrEqual(4);
+
+  const bodyText = await page.evaluate(() => document.body.innerText);
+  expect(bodyText).not.toContain("\\frac");
+  expect(bodyText).not.toContain("\\pi");
+  expect(bodyText).not.toContain("\\leq");
+  expect(bodyText).not.toContain("\\%");
+});
+
 test("tutor restores history after navigation and renders math without dollar delimiters", async ({
   page,
 }) => {
