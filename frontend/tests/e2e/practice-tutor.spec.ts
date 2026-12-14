@@ -94,6 +94,75 @@ test("practice submit refreshes mastery topics", async ({ page }) => {
   await expect.poll(() => masteryCalls).toBeGreaterThanOrEqual(2);
 });
 
+test("tutor renders visual demonstrations from structured specs", async ({ page }) => {
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        { role: "user", content: "Help me solve for x" },
+        {
+          role: "assistant",
+          content: "Let's balance both sides together.",
+          visual: {
+            type: "steps",
+            steps: [
+              {
+                label: "Subtract 2",
+                expression: "3/4 x + 2 = 8",
+                note: "What remains on the left?",
+              },
+              {
+                label: "Divide by 3/4",
+                expression: "3/4 x = 6",
+                note: "What do you get?",
+              },
+            ],
+          },
+        },
+        { role: "user", content: "What is three quarters?" },
+        {
+          role: "assistant",
+          content: "Three of the four equal parts:",
+          visual: { type: "fraction", numerator: 3, denominator: 4 },
+        },
+        { role: "user", content: "Graph y = 2x + 1" },
+        {
+          role: "assistant",
+          content: "Notice where it crosses the y-axis:",
+          visual: {
+            type: "graph",
+            kind: "linear",
+            m: 2,
+            c: 1,
+            x_min: -5,
+            x_max: 5,
+            points: [{ x: 0, y: 1, label: "(0, 1)" }],
+          },
+        },
+        { role: "user", content: "No picture please" },
+        {
+          role: "assistant",
+          content: "Plain words still work.",
+          visual: { type: "bogus" },
+        },
+      ]),
+    }),
+  );
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+
+  await expect(page.getByText("Visual working")).toHaveCount(3);
+  await expect(page.getByText("Subtract 2")).toBeVisible();
+  await expect(page.getByText("What remains on the left?")).toBeVisible();
+  await expect(page.locator("svg").count()).resolves.toBeGreaterThanOrEqual(1);
+  await expect(page.getByText("Plain words still work.")).toBeVisible();
+
+  const bodyText = await page.evaluate(() => document.body.innerText);
+  expect(bodyText).not.toContain("```visual");
+});
+
 test("tutor renders undelimited LaTeX readably across topic areas", async ({ page }) => {
   await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
   await page.route("**/api/v1/tutor/history", (route) =>

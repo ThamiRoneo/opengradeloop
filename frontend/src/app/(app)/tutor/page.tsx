@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import api, { API_BASE, getAuthHeaders } from "@/lib/api";
 import TutorMessage from "@/components/TutorMessage";
+import TutorVisual, { type VisualSpec } from "@/components/TutorVisual";
 import { Notice, PageHead, btn } from "@/components/ui";
 import { pctValue, titleCase } from "@/lib/format";
 
@@ -27,7 +28,7 @@ const SUGGESTIONS = [
 
 export default function Tutor() {
   const [messages, setMessages] = useState<
-    { role: "user" | "assistant"; content: string }[]
+    { role: "user" | "assistant"; content: string; visual?: VisualSpec }[]
   >([
     {
       role: "assistant",
@@ -76,14 +77,27 @@ export default function Tutor() {
       .then((res) => {
         if (!alive) return;
         const raw: unknown = Array.isArray(res.data) ? res.data : res.data?.messages;
-        const cleaned: { role: "user" | "assistant"; content: string }[] = Array.isArray(raw)
-          ? raw.flatMap((item) => {
-              if (!item || typeof item !== "object") return [];
-              const { role, content } = item as { role?: unknown; content?: unknown };
-              return (role === "user" || role === "assistant") && typeof content === "string"
-                ? [{ role, content }]
-                : [];
-            })
+        const cleaned: { role: "user" | "assistant"; content: string; visual?: VisualSpec }[] =
+          Array.isArray(raw)
+            ? raw.flatMap((item) => {
+                if (!item || typeof item !== "object") return [];
+                const { role, content, visual } = item as {
+                  role?: unknown;
+                  content?: unknown;
+                  visual?: unknown;
+                };
+                if (!((role === "user" || role === "assistant") && typeof content === "string")) {
+                  return [];
+                }
+                const message: { role: "user" | "assistant"; content: string; visual?: VisualSpec } = {
+                  role,
+                  content,
+                };
+                if (visual && typeof visual === "object") {
+                  message.visual = visual as VisualSpec;
+                }
+                return [message];
+              })
           : [];
         if (cleaned.length > 0) {
           setMessages(cleaned);
@@ -144,6 +158,7 @@ export default function Tutor() {
       const decoder = new TextDecoder();
       let full = "";
       let buffer = "";
+      let receivedVisual = false;
 
       const handleEvent = (event: string) => {
         if (!event.startsWith("data: ")) return;
@@ -155,7 +170,23 @@ export default function Tutor() {
             full += j.token;
             setMessages((m) => {
               const next = [...m];
-              next[assistantIdx] = { role: "assistant", content: full };
+              next[assistantIdx] = {
+                role: "assistant",
+                content: full,
+                visual: next[assistantIdx]?.visual,
+              };
+              return next;
+            });
+          } else if (j.visual && typeof j.visual === "object") {
+            receivedVisual = true;
+            const visual = j.visual as VisualSpec;
+            setMessages((m) => {
+              const next = [...m];
+              next[assistantIdx] = {
+                role: "assistant",
+                content: next[assistantIdx]?.content ?? full,
+                visual,
+              };
               return next;
             });
           }
@@ -172,7 +203,7 @@ export default function Tutor() {
       }
       handleEvent(buffer);
 
-      if (!full) {
+      if (!full && !receivedVisual) {
         throw new Error("The tutor returned an empty response. Please try again.");
       }
     } catch (error) {
@@ -182,7 +213,11 @@ export default function Tutor() {
           : "The tutor is unavailable. Please try again.";
       setMessages((m) => {
         const next = [...m];
-        next[assistantIdx] = { role: "assistant", content: message };
+        next[assistantIdx] = {
+          role: "assistant",
+          content: message,
+          visual: next[assistantIdx]?.visual,
+        };
         return next;
       });
     } finally {
@@ -262,9 +297,10 @@ export default function Tutor() {
                       <div className="whitespace-pre-wrap rounded-lg border border-line bg-raised px-3.5 py-2.5 text-sm leading-6 text-ink">
                         {m.content ? (
                           <TutorMessage content={m.content} />
-                        ) : (
+                        ) : m.visual ? null : (
                           <span className="text-faint">Writing a reply…</span>
                         )}
+                        {m.visual ? <TutorVisual spec={m.visual} /> : null}
                       </div>
                     </div>
                   ) : (

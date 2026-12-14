@@ -1,10 +1,10 @@
 import re
-from typing import Optional
+from typing import Annotated, Literal, Optional, Union
 
 import json
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -30,7 +30,28 @@ SYSTEM_PROMPT = (
     "politely steer back to math. "
     "Wrap every math expression in $...$ delimiters, or write it in plain "
     "readable form such as 3/4 x + 2; never emit bare LaTeX commands "
-    "(for example \\frac or \\sqrt) outside $...$."
+    "(for example \\frac or \\sqrt) outside $...$. "
+    "When a visual would materially help a visual learner (worked steps, a "
+    "fraction/percent/ratio bar, a number line, a labelled shape, or a graph), "
+    "end the reply with exactly one fenced block: ```visual on its own line, "
+    "one JSON object, then ``` on its own line. Schemas: "
+    "steps {\"type\":\"steps\",\"steps\":[{\"expression\":\"3/4 x + 2 = 8\","
+    "\"note\":\"subtract 2 from both sides\"}]}; "
+    "fraction {\"type\":\"fraction\",\"numerator\":3,\"denominator\":4}; "
+    "number_line {\"type\":\"number_line\",\"min\":0,\"max\":1,\"step\":0.25,"
+    "\"points\":[{\"value\":0.75,\"label\":\"3/4\"}]}; "
+    "graph linear {\"type\":\"graph\",\"kind\":\"linear\",\"m\":2,\"c\":1,"
+    "\"x_min\":-5,\"x_max\":5,\"points\":[{\"x\":0,\"y\":1,\"label\":\"(0,1)\"}]}; "
+    "graph quadratic {\"type\":\"graph\",\"kind\":\"quadratic\",\"a\":1,\"b\":0,"
+    "\"c\":-4,\"x_min\":-5,\"x_max\":5}; "
+    "percent {\"type\":\"percent\",\"percent\":25}; "
+    "ratio {\"type\":\"ratio\",\"left\":2,\"right\":3,\"left_segments\":2,"
+    "\"right_segments\":3}; "
+    "shape {\"type\":\"shape\",\"shape\":\"rectangle\",\"width\":6,\"height\":4}. "
+    "Use at most one visual and only when it helps. Demonstrate the setup and "
+    "working up to the step the student must do next; do not reveal the final "
+    "answer in the visual unless the student asks for a worked example. "
+    "Numbers in the visual must match your words."
 )
 
 
@@ -42,9 +63,159 @@ class ChatReq(BaseModel):
     topic_id: Optional[str] = None
 
 
+class VisualStep(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=80)
+    expression: str = Field(min_length=1, max_length=120)
+    note: Optional[str] = Field(default=None, max_length=160)
+
+
+class StepsVisual(BaseModel):
+    type: Literal["steps"] = "steps"
+    title: Optional[str] = Field(default=None, max_length=80)
+    steps: list[VisualStep] = Field(min_length=1, max_length=6)
+
+
+class FractionVisual(BaseModel):
+    type: Literal["fraction"] = "fraction"
+    numerator: int = Field(ge=0, le=96)
+    denominator: int = Field(ge=1, le=24)
+    wholes: int = Field(default=1, ge=1, le=4)
+    label: Optional[str] = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _numerator_fits(self):
+        if self.numerator > self.denominator * self.wholes:
+            raise ValueError("numerator exceeds whole bars")
+        return self
+
+
+class NumberLinePoint(BaseModel):
+    value: float = Field(ge=-1000, le=1000)
+    label: Optional[str] = Field(default=None, max_length=40)
+
+
+class NumberLineVisual(BaseModel):
+    type: Literal["number_line"] = "number_line"
+    min: float = Field(ge=-1000, le=1000)
+    max: float = Field(ge=-1000, le=1000)
+    step: Optional[float] = Field(default=None, gt=0, le=1000)
+    points: list[NumberLinePoint] = Field(default_factory=list, max_length=8)
+    label: Optional[str] = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _range_is_valid(self):
+        if not self.min < self.max:
+            raise ValueError("min must be less than max")
+        for point in self.points:
+            if not self.min <= point.value <= self.max:
+                raise ValueError("point outside number line range")
+        return self
+
+
+class GraphPoint(BaseModel):
+    x: float = Field(ge=-1000, le=1000)
+    y: float = Field(ge=-1000, le=1000)
+    label: Optional[str] = Field(default=None, max_length=40)
+
+
+class GraphVisual(BaseModel):
+    type: Literal["graph"] = "graph"
+    kind: Literal["linear", "quadratic"]
+    m: Optional[float] = Field(default=None, ge=-100, le=100)
+    a: Optional[float] = Field(default=None, ge=-100, le=100)
+    b: Optional[float] = Field(default=None, ge=-100, le=100)
+    c: Optional[float] = Field(default=None, ge=-100, le=100)
+    x_min: float = Field(default=-10, ge=-1000, le=1000)
+    x_max: float = Field(default=10, ge=-1000, le=1000)
+    y_min: Optional[float] = Field(default=None, ge=-1000, le=1000)
+    y_max: Optional[float] = Field(default=None, ge=-1000, le=1000)
+    points: list[GraphPoint] = Field(default_factory=list, max_length=8)
+    inequality: Optional[Literal["<", "<=", ">", ">="]] = None
+
+    @model_validator(mode="after")
+    def _shape_is_valid(self):
+        if not self.x_min < self.x_max:
+            raise ValueError("x_min must be less than x_max")
+        if self.y_min is not None and self.y_max is not None and not self.y_min < self.y_max:
+            raise ValueError("y_min must be less than y_max")
+        if self.kind == "linear":
+            if self.m is None or self.c is None:
+                raise ValueError("linear graph requires m and c")
+        else:
+            if self.a is None or self.b is None or self.c is None:
+                raise ValueError("quadratic graph requires a, b and c")
+            if self.a == 0:
+                raise ValueError("quadratic coefficient a must be non-zero")
+            if self.inequality is not None:
+                raise ValueError("inequality shading is only supported for linear graphs")
+        return self
+
+
+class PercentVisual(BaseModel):
+    type: Literal["percent"] = "percent"
+    percent: float = Field(ge=0, le=100)
+    label: Optional[str] = Field(default=None, max_length=80)
+
+
+class RatioVisual(BaseModel):
+    type: Literal["ratio"] = "ratio"
+    left: float = Field(gt=0, le=1000)
+    right: float = Field(gt=0, le=1000)
+    left_label: Optional[str] = Field(default=None, max_length=40)
+    right_label: Optional[str] = Field(default=None, max_length=40)
+    left_segments: Optional[int] = Field(default=None, ge=1, le=24)
+    right_segments: Optional[int] = Field(default=None, ge=1, le=24)
+
+
+class ShapeVisual(BaseModel):
+    type: Literal["shape"] = "shape"
+    shape: Literal["rectangle", "circle", "triangle"]
+    width: Optional[float] = Field(default=None, gt=0, le=100)
+    height: Optional[float] = Field(default=None, gt=0, le=100)
+    radius: Optional[float] = Field(default=None, gt=0, le=100)
+    width_label: Optional[str] = Field(default=None, max_length=40)
+    height_label: Optional[str] = Field(default=None, max_length=40)
+    radius_label: Optional[str] = Field(default=None, max_length=40)
+    right_triangle: bool = False
+
+    @model_validator(mode="after")
+    def _dimensions_are_valid(self):
+        if self.shape == "rectangle" and (self.width is None or self.height is None):
+            raise ValueError("rectangle requires width and height")
+        if self.shape == "circle" and self.radius is None:
+            raise ValueError("circle requires radius")
+        if self.shape == "triangle" and (self.width is None or self.height is None):
+            raise ValueError("triangle requires width and height")
+        return self
+
+
+VisualSpec = Annotated[
+    Union[
+        StepsVisual,
+        FractionVisual,
+        NumberLineVisual,
+        GraphVisual,
+        PercentVisual,
+        RatioVisual,
+        ShapeVisual,
+    ],
+    Field(discriminator="type"),
+]
+
+_VISUAL_ADAPTER = TypeAdapter(VisualSpec)
+
+
+def _validate_visual(value) -> Optional[dict]:
+    try:
+        return _VISUAL_ADAPTER.validate_python(value).model_dump(mode="json")
+    except Exception:
+        return None
+
+
 class HistoryMessage(BaseModel):
     role: str
     content: str
+    visual: Optional[VisualSpec] = None
 
 
 def _session_key(user_sub: str, session_id: Optional[str]) -> str:
@@ -56,18 +227,39 @@ def _session_key(user_sub: str, session_id: Optional[str]) -> str:
     return f"tutor:{user_sub}:{sid}"
 
 
-def _clean_history(raw) -> list[dict[str, str]]:
+def _clean_history(raw) -> list[dict]:
     if not isinstance(raw, list):
         return []
-    cleaned: list[dict[str, str]] = []
-    for item in raw:
-        if not isinstance(item, dict):
+    cleaned: list[dict] = []
+    for raw_item in raw:
+        if not isinstance(raw_item, dict):
             continue
-        role = item.get("role")
-        content = item.get("content")
+        role = raw_item.get("role")
+        content = raw_item.get("content")
         if role in {"user", "assistant"} and isinstance(content, str):
-            cleaned.append({"role": role, "content": content})
+            item: dict = {"role": role, "content": content}
+            if role == "assistant" and "visual" in raw_item:
+                visual = _validate_visual(raw_item.get("visual"))
+                if visual is not None:
+                    item["visual"] = visual
+            cleaned.append(item)
     return cleaned[-10:]
+
+
+VISUAL_MARKER = "```visual"
+
+
+def _extract_visual(assistant_text: str) -> tuple[str, Optional[dict]]:
+    marker_idx = assistant_text.find(VISUAL_MARKER)
+    if marker_idx < 0:
+        return assistant_text, None
+    text = assistant_text[:marker_idx].rstrip()
+    block = assistant_text[marker_idx + len(VISUAL_MARKER) :].split("```")[0].strip()
+    try:
+        parsed = json.loads(block)
+    except Exception:
+        return text, None
+    return text, _validate_visual(parsed)
 
 
 def _student_context(db: Session, user_sub: str, topic_id: Optional[str], message: str) -> str:
@@ -158,7 +350,9 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if context:
         messages.append({"role": "system", "content": context})
-    messages += history[-10:]
+    messages += [
+        {"role": entry["role"], "content": entry["content"]} for entry in history[-10:]
+    ]
 
     # Persist after context assembly, before streaming, so history is
     # not lost if the client disconnects mid-stream.
@@ -166,25 +360,51 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
 
     async def gen():
         assistant_text = ""
+        sent_upto = 0
+        in_visual = False
+        failed = False
         try:
             async for token in llm_client.stream_chat(
                 messages, model=settings.LLM_MODEL_TUTOR
             ):
                 assistant_text += token
-                yield f"data: {json.dumps({'token': token})}\n\n"
+                if in_visual:
+                    continue
+                marker_idx = assistant_text.find(VISUAL_MARKER)
+                if marker_idx >= 0:
+                    if marker_idx > sent_upto:
+                        yield f"data: {json.dumps({'token': assistant_text[sent_upto:marker_idx]})}\n\n"
+                    sent_upto = marker_idx
+                    in_visual = True
+                    continue
+                # Hold back a tail that could be a split visual marker.
+                safe_end = len(assistant_text) - (len(VISUAL_MARKER) - 1)
+                if safe_end > sent_upto:
+                    yield f"data: {json.dumps({'token': assistant_text[sent_upto:safe_end]})}\n\n"
+                    sent_upto = safe_end
         except Exception:
+            failed = True
             assistant_text = (
                 "I cannot reach the tutor right now. Please try again in a moment. "
                 "Meanwhile, what information do you already have from the problem?"
             )
             yield f"data: {json.dumps({'token': assistant_text})}\n\n"
 
+        visual = None
+        if failed:
+            clean_text = assistant_text
+        else:
+            clean_text, visual = _extract_visual(assistant_text)
+            if not in_visual and sent_upto < len(assistant_text):
+                yield f"data: {json.dumps({'token': assistant_text[sent_upto:]})}\n\n"
+            if visual is not None:
+                yield f"data: {json.dumps({'visual': visual})}\n\n"
+
         if assistant_text:
-            session_service.set(
-                key,
-                (history + [{"role": "assistant", "content": assistant_text}])[-10:],
-                ttl=3600,
-            )
+            stored: dict = {"role": "assistant", "content": clean_text}
+            if visual is not None:
+                stored["visual"] = visual
+            session_service.set(key, (history + [stored])[-10:], ttl=3600)
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
