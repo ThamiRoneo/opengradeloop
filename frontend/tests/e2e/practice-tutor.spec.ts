@@ -29,6 +29,71 @@ test("practice error shows the backend message and disappears after 15 seconds",
   await expect(page.getByText("User not found")).toBeHidden();
 });
 
+test("practice submit refreshes mastery topics", async ({ page }) => {
+  let masteryCalls = 0;
+  await page.route("**/api/v1/mastery/**", async (route) => {
+    masteryCalls += 1;
+    await route.fulfill(
+      masteryCalls === 1
+        ? emptyMastery
+        : {
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              data: [
+                {
+                  topic_id: "topic-fractions",
+                  topic: "fractions",
+                  score: 1,
+                  attempts: 1,
+                },
+              ],
+            }),
+          },
+    );
+  });
+  await page.route("**/api/v1/assessments/generate", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        assessment_id: "assessment-1",
+        items: [
+          { id: "q1", question_text: "What is 1 + 1?", choices: ["2", "3"] },
+        ],
+      }),
+    }),
+  );
+  await page.route("**/api/v1/assessments/assessment-1/submit", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        score: 1,
+        total: 1,
+        percentage: 1,
+        results: [
+          {
+            item_id: "q1",
+            topic_id: "topic-fractions",
+            correct: true,
+            correct_answer: "2",
+          },
+        ],
+        mastery_updates: [{ topic_id: "topic-fractions", score: 1, attempts: 1 }],
+      }),
+    }),
+  );
+
+  await page.goto("/assess", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Generate 5 questions" }).click();
+  await page.getByText("2", { exact: true }).click();
+  await page.getByRole("button", { name: "Check answers" }).click();
+
+  await expect(page.getByText(/100% correct/)).toBeVisible();
+  await expect.poll(() => masteryCalls).toBeGreaterThanOrEqual(2);
+});
+
 test("tutor restores history after navigation and renders math without dollar delimiters", async ({
   page,
 }) => {
