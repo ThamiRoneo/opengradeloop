@@ -51,7 +51,12 @@ SYSTEM_PROMPT = (
     "Use at most one visual and only when it helps. Demonstrate the setup and "
     "working up to the step the student must do next; do not reveal the final "
     "answer in the visual unless the student asks for a worked example. "
-    "Numbers in the visual must match your words."
+    "Numbers in the visual must match your words. "
+    "Never draw pictures with ASCII art, text boxes, or code blocks; the only "
+    "code fence allowed in your reply is the single ```visual block. Whenever "
+    "the student asks you to show, draw, graph, illustrate, or demonstrate "
+    "something visually, you MUST include the matching visual block instead of "
+    "describing a picture or ASCII-drawing it."
 )
 
 
