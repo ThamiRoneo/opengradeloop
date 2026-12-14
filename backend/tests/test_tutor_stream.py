@@ -201,3 +201,10 @@ def test_tutor_invalid_visual_block_is_dropped_and_text_kept(monkeypatch):
     assert '"visual"' not in response.text
     saved = stored["tutor:demo-user:default"][-1]
     assert saved == {"role": "assistant", "content": "Text first."}
+
+
+def test_system_prompt_forbids_ascii_drawings_and_requires_visual_blocks():
+    prompt = tutor_module.SYSTEM_PROMPT
+    assert "ASCII" in prompt
+    assert "only code fence allowed" in prompt
+    assert "MUST include the matching visual block" in prompt
