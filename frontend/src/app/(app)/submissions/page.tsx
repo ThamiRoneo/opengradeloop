@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import api from "@/lib/api";
+import TutorMessage from "@/components/TutorMessage";
 import { FigureStrip, Notice, PageHead, PanelHead, Pill, btn } from "@/components/ui";
 import {
   isoDate,
@@ -310,7 +311,7 @@ export default function Submissions() {
                             />
                             {mark.feedback ? (
                               <p className="max-w-prose whitespace-pre-wrap text-sm leading-6 text-muted">
-                                {mark.feedback}
+                                <TutorMessage content={mark.feedback} />
                               </p>
                             ) : null}
                             {Array.isArray(mark.scores) && mark.scores.length > 0 ? (
@@ -326,7 +327,7 @@ export default function Submissions() {
                                       </div>
                                       {criterion.comment ? (
                                         <p className="mt-0.5 text-[13px] leading-5 text-faint">
-                                          {criterion.comment}
+                                          <TutorMessage content={criterion.comment} />
                                         </p>
                                       ) : null}
                                     </div>

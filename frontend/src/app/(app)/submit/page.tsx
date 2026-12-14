@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
+import TutorMessage from "@/components/TutorMessage";
 import { Notice, PageHead, PanelHead, btn } from "@/components/ui";
 import { markValue, titleCase } from "@/lib/format";
 
@@ -302,11 +303,13 @@ export default function Submit() {
 
           {mark.graded_by === "unavailable" ? (
             <div className="px-5 pb-4">
-              <Notice tone="warning">{mark.feedback}</Notice>
+              <Notice tone="warning">
+                <TutorMessage content={mark.feedback ?? ""} />
+              </Notice>
             </div>
           ) : mark.feedback ? (
             <p className="max-w-prose whitespace-pre-wrap px-5 pb-4 text-sm leading-6 text-muted">
-              {mark.feedback}
+              <TutorMessage content={mark.feedback} />
             </p>
           ) : null}
 
@@ -325,7 +328,7 @@ export default function Submit() {
                       </div>
                       {s.comment ? (
                         <p className="mt-0.5 text-[13px] leading-5 text-faint">
-                          {s.comment}
+                          <TutorMessage content={s.comment} />
                         </p>
                       ) : null}
                     </div>
