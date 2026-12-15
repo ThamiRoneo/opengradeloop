@@ -195,7 +195,14 @@ function FractionView({ spec }: { spec: FractionVisual }) {
           })}
         </div>
         <div className="num mt-2 text-sm text-ink">
-          {spec.label ?? `${numerator}/${denominator}`}
+          <TutorMessage
+            content={
+              spec.label ??
+              (wholes === 1
+                ? `$\\frac{${numerator}}{${denominator}}$`
+                : `$${numerator}/${denominator}$`)
+            }
+          />
         </div>
       </div>
     </VisualCard>
@@ -217,7 +224,9 @@ function PercentView({ spec }: { spec: PercentVisual }) {
           ))}
         </div>
         <div className="num mt-2 text-sm text-ink">
-          {spec.label ?? `${fmt(spec.percent)}%`}
+          <TutorMessage
+            content={spec.label ?? `$${fmt(spec.percent)}${String.fromCharCode(92)}%$`}
+          />
         </div>
       </div>
     </VisualCard>
@@ -261,7 +270,9 @@ function RatioView({ spec }: { spec: RatioVisual }) {
                   />
                 ))}
               </div>
-              <span className="num shrink-0 text-[13px] text-ink">{row.label}</span>
+              <span className="num shrink-0 text-[13px] text-ink">
+                <TutorMessage content={row.label} />
+              </span>
             </div>
           );
         })}

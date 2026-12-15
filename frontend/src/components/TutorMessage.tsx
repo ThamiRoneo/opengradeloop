@@ -199,11 +199,17 @@ function deLatex(tex: string): string {
 }
 
 function hasUndelimitedTrigger(token: string): boolean {
+  const core = token.replace(/[,.;:]+$/, "");
   return (
     LATEX_COMMAND_RE.test(token) ||
     token.includes("\\%") ||
     /[\w}\)]\^(\{[^}]*\}|\w)/.test(token) ||
-    /[\w}\)]_(\{[^}]*\}|\w)/.test(token)
+    /[\w}\)]_(\{[^}]*\}|\w)/.test(token) ||
+    // Plain fractions such as "3/4" or "3/4x" (anchored so dates stay literal).
+    /^\(?\d{1,3}\/\d{1,3}\)?[A-Za-z]?$/.test(core) ||
+    // Equations: a standalone "=" or an attached one like "2x=7".
+    core === "=" ||
+    (core.includes("=") && /[\dA-Za-z]/.test(core.replace(/=/g, "")))
   );
 }
 
