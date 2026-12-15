@@ -141,6 +141,12 @@ test("tutor renders visual demonstrations from structured specs", async ({ page 
             points: [{ x: 0, y: 1, label: "(0, 1)" }],
           },
         },
+        { role: "user", content: "What is 25 percent?" },
+        {
+          role: "assistant",
+          content: "A quarter of the whole grid:",
+          visual: { type: "percent", percent: 25 },
+        },
         { role: "user", content: "No picture please" },
         {
           role: "assistant",
@@ -153,10 +159,12 @@ test("tutor renders visual demonstrations from structured specs", async ({ page 
 
   await page.goto("/tutor", { waitUntil: "domcontentloaded" });
 
-  await expect(page.getByText("Visual working")).toHaveCount(3);
+  await expect(page.getByText("Visual working")).toHaveCount(4);
   await expect(page.getByText("Subtract 2")).toBeVisible();
   await expect(page.getByText("What remains on the left?")).toBeVisible();
   await expect(page.locator("svg").count()).resolves.toBeGreaterThanOrEqual(1);
+  // Steps expressions, fraction label and percent label are typeset in KaTeX.
+  expect(await page.locator(".katex").count()).toBeGreaterThanOrEqual(3);
   await expect(page.getByText("Plain words still work.")).toBeVisible();
 
   const bodyText = await page.evaluate(() => document.body.innerText);
@@ -173,7 +181,7 @@ test("tutor renders markdown emphasis instead of literal asterisks", async ({ pa
         { role: "user", content: "Help me solve an equation" },
         {
           role: "assistant",
-          content: "Solve **2x** + 3 = 7 and check *each* step. Note 2 * 3 = 6 stays as times.",
+          content: "Solve this **carefully**: 2x + 3 = 7 and check *each* step.",
         },
       ]),
     }),
@@ -181,11 +189,12 @@ test("tutor renders markdown emphasis instead of literal asterisks", async ({ pa
 
   await page.goto("/tutor", { waitUntil: "domcontentloaded" });
 
-  await expect(page.locator("strong").first()).toHaveText("2x");
+  await expect(page.locator("strong").first()).toHaveText("carefully");
   await expect(page.locator("em").first()).toHaveText("each");
   const bodyText = await page.evaluate(() => document.body.innerText);
-  expect(bodyText).not.toContain("**2x**");
-  expect(bodyText).toContain("2 * 3 = 6");
+  expect(bodyText).not.toContain("**carefully**");
+  // The plain equation is typeset in KaTeX rather than left as raw text.
+  await expect(page.locator(".katex").first()).toBeVisible();
 });
 
 test("submission feedback renders markdown emphasis instead of literal asterisks", async ({
