@@ -1,3 +1,5 @@
+import base64
+import mimetypes
 import re
 from typing import Annotated, Literal, Optional, Union
 
@@ -9,11 +11,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.db import get_db
+from app.core.errors import BadRequestError
 from app.core.security import get_current_user
 from app.core.rate_limit import rate_limit
 from app.services.context import build_curriculum_context
 from app.services.llm import llm_client
 from app.services.session import session_service
+from app.services.storage import storage_service
 from app.models.user import User
 from app.models.mastery import Mastery
 from app.models.topic import Topic
@@ -56,16 +60,27 @@ SYSTEM_PROMPT = (
     "code fence allowed in your reply is the single ```visual block. Whenever "
     "the student asks you to show, draw, graph, illustrate, or demonstrate "
     "something visually, you MUST include the matching visual block instead of "
-    "describing a picture or ASCII-drawing it."
+    "describing a picture or ASCII-drawing it. "
+    "The student may attach a photo of handwritten working or a problem. "
+    "Read the photo, reference the specific lines or steps you can see, and "
+    "continue from where they stopped. If it is unreadable, politely ask for "
+    "a clearer photo."
 )
 
 
 class ChatReq(BaseModel):
     model_config = ConfigDict()
 
-    message: str = Field(min_length=1, max_length=4000)
+    message: str = Field(default="", max_length=4000)
+    image_key: Optional[str] = Field(default=None, max_length=300)
     session_id: Optional[str] = Field(default=None, max_length=80)
     topic_id: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _message_or_image(self):
+        if not self.message.strip() and not self.image_key:
+            raise ValueError("Provide a message or attach a photo")
+        return self
 
 
 class VisualStep(BaseModel):
@@ -221,6 +236,7 @@ class HistoryMessage(BaseModel):
     role: str
     content: str
     visual: Optional[VisualSpec] = None
+    image_key: Optional[str] = None
 
 
 def _session_key(user_sub: str, session_id: Optional[str]) -> str:
@@ -232,7 +248,7 @@ def _session_key(user_sub: str, session_id: Optional[str]) -> str:
     return f"tutor:{user_sub}:{sid}"
 
 
-def _clean_history(raw) -> list[dict]:
+def _clean_history(raw, user_sub: Optional[str] = None) -> list[dict]:
     if not isinstance(raw, list):
         return []
     cleaned: list[dict] = []
@@ -247,8 +263,100 @@ def _clean_history(raw) -> list[dict]:
                 visual = _validate_visual(raw_item.get("visual"))
                 if visual is not None:
                     item["visual"] = visual
+            if role == "user" and isinstance(raw_item.get("image_key"), str):
+                image_key = raw_item["image_key"]
+                if user_sub is None or image_key.startswith(f"uploads/{user_sub}/"):
+                    item["image_key"] = image_key
             cleaned.append(item)
     return cleaned[-10:]
+
+
+_MAX_TUTOR_IMAGE_BYTES = 10 * 1024 * 1024
+_TUTOR_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+
+
+def _load_owned_image_part(key: str, user_sub: str) -> dict:
+    if not key.startswith(f"uploads/{user_sub}/"):
+        raise BadRequestError("Image does not belong to this user")
+    fetched = storage_service.get_object_bytes(key)
+    if not fetched:
+        raise BadRequestError("Uploaded image could not be loaded; please re-upload it")
+    data, content_type = fetched
+    if len(data) > _MAX_TUTOR_IMAGE_BYTES:
+        raise BadRequestError("Image is too large (max 10 MB)")
+    mime = (content_type or "").lower()
+    if mime not in _TUTOR_IMAGE_TYPES:
+        guessed, _ = mimetypes.guess_type(key)
+        mime = (guessed or "").lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime not in _TUTOR_IMAGE_TYPES:
+        raise BadRequestError("Unsupported image type; use PNG, JPEG, or WebP")
+    encoded = base64.b64encode(data).decode("ascii")
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{mime};base64,{encoded}"},
+    }
+
+
+def _try_load_owned_image_part(key: str, user_sub: str) -> Optional[dict]:
+    try:
+        return _load_owned_image_part(key, user_sub)
+    except Exception:
+        return None
+
+
+async def _transcribe_image_part(image_part: dict) -> Optional[str]:
+    """Describe a photo with the vision model for text-only tutor models.
+
+    Keeps photo chat working when the streaming model rejects multimodal parts:
+    the transcript is fed into the normal text stream instead of the image bytes.
+    """
+    try:
+        result = await llm_client.chat_json(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Transcribe the student's handwritten math working or problem "
+                        "from the photo. Return JSON with a 'description' field containing "
+                        "the exact problem and each visible step in plain text. Do not solve it."
+                    ),
+                },
+                {"role": "user", "content": [image_part]},
+            ]
+        )
+    except Exception:
+        return None
+    if not isinstance(result, dict):
+        return None
+    description = result.get("description")
+    if not isinstance(description, str) or not description.strip():
+        return None
+    return description.strip()[:2000]
+
+
+def _messages_without_images(
+    messages: list[dict], transcript: str
+) -> list[dict]:
+    """Replace image parts with a plain-text transcript (pure; unit-testable)."""
+    rewritten: list[dict] = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") == "image_url" for part in content
+        ):
+            text_parts = [
+                part.get("text", "")
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            combined = " ".join(part for part in text_parts if part).strip()
+            combined = f"{combined}\nStudent photo transcript: {transcript}".strip()
+            rewritten.append({"role": message["role"], "content": combined})
+        else:
+            rewritten.append(dict(message))
+    return rewritten
 
 
 VISUAL_MARKER = "```visual"
@@ -417,7 +525,7 @@ def get_history(
 ):
     user_sub = str(user.get("sub") or "anon")
     key = _session_key(user_sub, session_id)
-    return _clean_history(session_service.get(key))
+    return _clean_history(session_service.get(key), user_sub)
 
 
 @router.post("/chat")
@@ -425,8 +533,17 @@ def get_history(
 async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), user=Depends(get_current_user)):
     user_sub = str(user.get("sub") or "anon")
     key = _session_key(user_sub, req.session_id)
-    history = _clean_history(session_service.get(key))
-    history.append({"role": "user", "content": req.message})
+    history = _clean_history(session_service.get(key), user_sub)
+
+    current_image_part = None
+    if req.image_key:
+        current_image_part = _load_owned_image_part(req.image_key, user_sub)
+
+    user_text = req.message.strip() or "(student uploaded a photo of their handwritten working)"
+    user_entry: dict = {"role": "user", "content": user_text}
+    if req.image_key:
+        user_entry["image_key"] = req.image_key
+    history.append(user_entry)
 
     try:
         context = _student_context(db, user_sub, req.topic_id, req.message)
@@ -436,9 +553,28 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if context:
         messages.append({"role": "system", "content": context})
-    messages += [
-        {"role": entry["role"], "content": entry["content"]} for entry in history[-10:]
-    ]
+    sliced = history[-10:]
+    recent_image_idx = max(
+        (i for i, entry in enumerate(sliced) if entry.get("image_key")),
+        default=None,
+    )
+    for idx, entry in enumerate(sliced):
+        if entry.get("image_key") and idx == recent_image_idx:
+            part = current_image_part
+            if part is None:
+                part = _try_load_owned_image_part(entry["image_key"], user_sub)
+            if part is not None:
+                messages.append(
+                    {
+                        "role": entry["role"],
+                        "content": [{"type": "text", "text": entry["content"]}, part],
+                    }
+                )
+                continue
+        content_text = entry["content"]
+        if entry.get("image_key"):
+            content_text = f"{content_text} [photo attached earlier]"
+        messages.append({"role": entry["role"], "content": content_text})
 
     # Persist after context assembly, before streaming, so history is
     # not lost if the client disconnects mid-stream.
@@ -451,9 +587,11 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
         in_fence = False
         fence_start: Optional[int] = None
         failed = False
-        try:
+
+        async def stream_turn(turn_messages: list[dict]):
+            nonlocal assistant_text, sent_upto, in_visual, in_fence, fence_start
             async for token in llm_client.stream_chat(
-                messages, model=settings.LLM_MODEL_TUTOR
+                turn_messages, model=settings.LLM_MODEL_TUTOR
             ):
                 assistant_text += token
                 if in_visual:
@@ -492,6 +630,27 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
                     sent_upto = fence_idx + 3
                     fence_start = None
                     in_fence = False
+
+        try:
+            try:
+                async for event in stream_turn(messages):
+                    yield event
+            except Exception:
+                # Only retry before any tokens reached the client; a partial
+                # reply would otherwise be duplicated in the chat bubble.
+                if not current_image_part or sent_upto > 0:
+                    raise
+                transcript = await _transcribe_image_part(current_image_part)
+                if not transcript:
+                    raise
+                stream_messages = _messages_without_images(messages, transcript)
+                assistant_text = ""
+                sent_upto = 0
+                in_visual = False
+                in_fence = False
+                fence_start = None
+                async for event in stream_turn(stream_messages):
+                    yield event
         except Exception:
             failed = True
             assistant_text = (
@@ -513,7 +672,11 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
             if not in_visual and sent_upto < len(assistant_text):
                 yield f"data: {json.dumps({'token': assistant_text[sent_upto:]})}\n\n"
             clean_text = _remove_fenced_blocks(clean_text, strip_all=False)
-            if visual is None and _VISUAL_REQUEST_RE.search(req.message) and clean_text.strip():
+            if (
+                visual is None
+                and (bool(req.image_key) or _VISUAL_REQUEST_RE.search(req.message))
+                and clean_text.strip()
+            ):
                 visual = await _second_pass_visual(req.message, clean_text)
             if visual is not None:
                 clean_text = _remove_fenced_blocks(clean_text, strip_all=True)

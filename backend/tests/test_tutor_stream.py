@@ -106,11 +106,12 @@ def test_tutor_history_returns_clean_messages_for_authenticated_user(monkeypatch
 
     assert response.status_code == 200
     assert response.json() == [
-        {"role": "user", "content": "Help me solve 2x = 10", "visual": None},
+        {"role": "user", "content": "Help me solve 2x = 10", "visual": None, "image_key": None},
         {
             "role": "assistant",
             "content": "What happens if you divide both sides by 2?",
             "visual": None,
+            "image_key": None,
         },
     ]
 
@@ -320,3 +321,182 @@ def test_no_second_pass_without_visual_request(monkeypatch):
     assert response.status_code == 200
     assert calls == []
     assert '"visual"' not in response.text
+
+
+def test_tutor_chat_rejects_empty_message_and_no_image(monkeypatch):
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: [])
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value: None)
+    monkeypatch.setattr(tutor_module, "build_curriculum_context", lambda *a, **k: "")
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat", json={"message": "   ", "image_key": None}
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 422
+
+
+def test_tutor_chat_accepts_image_only_message_and_sends_image_part(monkeypatch):
+    stored = {}
+    captured = {}
+
+    async def fake_stream(messages, model=None):
+        captured["messages"] = messages
+        yield "I can see your working. What did you do first?"
+
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: stored.get(key))
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value, ttl=None: stored.__setitem__(key, value))
+    monkeypatch.setattr(tutor_module, "build_curriculum_context", lambda *a, **k: "")
+    monkeypatch.setattr(
+        tutor_module.storage_service,
+        "get_object_bytes",
+        lambda key: (b"fakepngbytes", "image/png") if key == "uploads/demo-user/work.png" else None,
+    )
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat",
+            json={"message": "", "image_key": "uploads/demo-user/work.png"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert "I can see your working" in _sse_text(response.text)
+
+    user_messages = [m for m in captured["messages"] if m["role"] == "user"]
+    assert len(user_messages) == 1
+    content = user_messages[0]["content"]
+    assert isinstance(content, list)
+    assert content[0]["type"] == "text"
+    assert "uploaded a photo" in content[0]["text"]
+    assert content[1]["type"] == "image_url"
+    assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    saved = stored["tutor:demo-user:default"]
+    assert saved[-2]["role"] == "user"
+    assert saved[-2]["image_key"] == "uploads/demo-user/work.png"
+    assert saved[-2]["content"] == "(student uploaded a photo of their handwritten working)"
+
+
+def test_tutor_chat_rejects_image_key_not_owned_by_user(monkeypatch):
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: [])
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value: None)
+    monkeypatch.setattr(tutor_module, "build_curriculum_context", lambda *a, **k: "")
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat",
+            json={"message": "check this", "image_key": "uploads/other-user/work.png"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 400
+    assert "does not belong to this user" in response.text
+
+
+def test_tutor_chat_rejects_missing_image(monkeypatch):
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: [])
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value: None)
+    monkeypatch.setattr(tutor_module, "build_curriculum_context", lambda *a, **k: "")
+    monkeypatch.setattr(tutor_module.storage_service, "get_object_bytes", lambda key: None)
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat",
+            json={"message": "check this", "image_key": "uploads/demo-user/missing.png"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 400
+    assert "could not be loaded" in response.text.lower()
+
+
+def test_tutor_chat_rejects_oversized_image(monkeypatch):
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: [])
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value: None)
+    monkeypatch.setattr(tutor_module, "build_curriculum_context", lambda *a, **k: "")
+    monkeypatch.setattr(
+        tutor_module.storage_service,
+        "get_object_bytes",
+        lambda key: (b"x" * (10 * 1024 * 1024 + 1), "image/png"),
+    )
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat",
+            json={"message": "check this", "image_key": "uploads/demo-user/big.png"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 400
+    assert "too large" in response.text.lower()
+
+
+def test_tutor_history_includes_image_key_for_owned_image(monkeypatch):
+    stored = {
+        "tutor:demo-user:default": [
+            {"role": "user", "content": "see my work", "image_key": "uploads/demo-user/work.png"},
+            {"role": "assistant", "content": "Nice start."},
+        ]
+    }
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: stored.get(key))
+
+    try:
+        response = _client().get("/api/v1/tutor/history")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()[0]["image_key"] == "uploads/demo-user/work.png"
+
+
+def test_tutor_chat_falls_back_to_photo_transcript_when_stream_rejects_images(monkeypatch):
+    stored = {}
+    captured = {"streams": []}
+
+    async def fake_stream(messages, model=None):
+        captured["streams"].append(messages)
+        if len(captured["streams"]) == 1:
+            raise RuntimeError("LLM stream failed: 400 Unsupported image_url part")
+        yield "I can see your work. What did you do after the first line?"
+
+    async def fake_chat_json(messages, model=None, temperature=0.2):
+        return {"description": "Problem: solve 2x = 10. Student wrote 2x = 10, x = 5."}
+
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: stored.get(key))
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value, ttl=None: stored.__setitem__(key, value))
+    monkeypatch.setattr(tutor_module, "build_curriculum_context", lambda *a, **k: "")
+    monkeypatch.setattr(
+        tutor_module.storage_service,
+        "get_object_bytes",
+        lambda key: (b"fakepngbytes", "image/png"),
+    )
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(tutor_module.llm_client, "chat_json", fake_chat_json)
+
+    try:
+        response = _client().post(
+            "/api/v1/tutor/chat",
+            json={"message": "check my work", "image_key": "uploads/demo-user/work.png"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert "I can see your work" in _sse_text(response.text)
+    assert len(captured["streams"]) == 2
+
+    first_user = [m for m in captured["streams"][0] if m["role"] == "user"][-1]
+    assert isinstance(first_user["content"], list)
+    assert any(part.get("type") == "image_url" for part in first_user["content"])
+
+    second_user = [m for m in captured["streams"][1] if m["role"] == "user"][-1]
+    assert isinstance(second_user["content"], str)
+    assert "Student photo transcript: Problem: solve 2x = 10" in second_user["content"]
