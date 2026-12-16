@@ -230,6 +230,43 @@ function isMathToken(token: string): boolean {
  * (for example `\frac{3}{4}x + 2`). Expand around such triggers to the
  * surrounding math run so it can be typeset instead of shown raw.
  */
+function normalizeMathForCompare(tex: string): string {
+  return tex
+    .replace(/\s+/g, "")
+    .replace(/\\left|\\right/g, "")
+    .replace(/[()]/g, "")
+    .toLowerCase();
+}
+
+function isEquivalentMath(a: string, b: string): boolean {
+  return normalizeMathForCompare(a) === normalizeMathForCompare(b);
+}
+
+function dedupeSegments(segments: Segment[]): Segment[] {
+  const out: Segment[] = [];
+  for (const segment of segments) {
+    const prev = out[out.length - 1];
+    if (segment.type === "math" && prev?.type === "math" && isEquivalentMath(prev.content, segment.content)) {
+      continue;
+    }
+    // Drop whitespace-only text between two identical math segments.
+    if (
+      segment.type === "math" &&
+      prev?.type === "text" &&
+      !prev.content.trim() &&
+      out.length >= 2
+    ) {
+      const before = out[out.length - 2];
+      if (before.type === "math" && isEquivalentMath(before.content, segment.content)) {
+        out.pop();
+        continue;
+      }
+    }
+    out.push(segment);
+  }
+  return out;
+}
+
 function expandUndelimited(text: string): Segment[] {
   const tokens = [...text.matchAll(/\S+/g)].map((match) => ({
     token: match[0],
@@ -313,7 +350,7 @@ function parseSegments(text: string): Segment[] {
     index = closeIndex + next.opener.close.length;
   }
 
-  return segments;
+  return dedupeSegments(segments);
 }
 
 /** KaTeX leaves `3/4` as a slash; students expect a stacked fraction. */
