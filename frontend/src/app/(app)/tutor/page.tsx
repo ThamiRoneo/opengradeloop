@@ -26,9 +26,38 @@ const SUGGESTIONS = [
   "Walk me through finding the area of a circle",
 ];
 
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+async function downscaleImage(file: File): Promise<File> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    if (scale >= 1) return file;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.85),
+    );
+    return blob ? new File([blob], "working-photo.jpg", { type: "image/jpeg" }) : file;
+  } catch {
+    return file;
+  }
+}
+
 export default function Tutor() {
   const [messages, setMessages] = useState<
-    { role: "user" | "assistant"; content: string; visual?: VisualSpec }[]
+    {
+      role: "user" | "assistant";
+      content: string;
+      visual?: VisualSpec;
+      imageKey?: string;
+      imageUrl?: string;
+    }[]
   >([
     {
       role: "assistant",
@@ -36,6 +65,12 @@ export default function Tutor() {
     },
   ]);
   const [msg, setMsg] = useState("");
+  const [pendingImage, setPendingImage] = useState<{ key: string; previewUrl: string } | null>(
+    null,
+  );
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -74,33 +109,57 @@ export default function Tutor() {
     let alive = true;
     api
       .get("/tutor/history")
-      .then((res) => {
+      .then(async (res) => {
         if (!alive) return;
         const raw: unknown = Array.isArray(res.data) ? res.data : res.data?.messages;
-        const cleaned: { role: "user" | "assistant"; content: string; visual?: VisualSpec }[] =
-          Array.isArray(raw)
-            ? raw.flatMap((item) => {
-                if (!item || typeof item !== "object") return [];
-                const { role, content, visual } = item as {
-                  role?: unknown;
-                  content?: unknown;
-                  visual?: unknown;
-                };
-                if (!((role === "user" || role === "assistant") && typeof content === "string")) {
-                  return [];
-                }
-                const message: { role: "user" | "assistant"; content: string; visual?: VisualSpec } = {
-                  role,
-                  content,
-                };
-                if (visual && typeof visual === "object") {
-                  message.visual = visual as VisualSpec;
-                }
-                return [message];
-              })
+        const cleaned: {
+          role: "user" | "assistant";
+          content: string;
+          visual?: VisualSpec;
+          imageKey?: string;
+        }[] = Array.isArray(raw)
+          ? raw.flatMap((item) => {
+              if (!item || typeof item !== "object") return [];
+              const { role, content, visual, image_key } = item as {
+                role?: unknown;
+                content?: unknown;
+                visual?: unknown;
+                image_key?: unknown;
+              };
+              if (!((role === "user" || role === "assistant") && typeof content === "string")) {
+                return [];
+              }
+              const message: {
+                role: "user" | "assistant";
+                content: string;
+                visual?: VisualSpec;
+                imageKey?: string;
+              } = { role, content };
+              if (visual && typeof visual === "object") {
+                message.visual = visual as VisualSpec;
+              }
+              if (typeof image_key === "string" && image_key) {
+                message.imageKey = image_key;
+              }
+              return [message];
+            })
           : [];
-        if (cleaned.length > 0) {
-          setMessages(cleaned);
+        const withImages = await Promise.all(
+          cleaned.map(async (message) => {
+            if (!message.imageKey) return message;
+            try {
+              const access = await api.get("/uploads/access", {
+                params: { key: message.imageKey },
+              });
+              const url = (access.data as { url?: string })?.url;
+              return url ? { ...message, imageUrl: url } : message;
+            } catch {
+              return message;
+            }
+          }),
+        );
+        if (alive && withImages.length > 0) {
+          setMessages(withImages);
         }
       })
       .catch(() => {
@@ -119,11 +178,56 @@ export default function Tutor() {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, streaming]);
 
+  async function onPickImage(file: File | undefined) {
+    setAttachError(null);
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setAttachError("Use a PNG, JPG, or WebP photo.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setAttachError("That photo is too large (max 10 MB).");
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const toUpload = await downscaleImage(file);
+      const presign = await api.post("/uploads/presigned", {
+        filename: toUpload.name || file.name,
+        content_type: toUpload.type || file.type,
+      });
+      const { upload_url: uploadUrl, key } = presign.data as {
+        upload_url: string;
+        key: string;
+      };
+      const put = await fetch(uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": toUpload.type || file.type },
+        body: toUpload,
+      });
+      if (!put.ok) throw new Error(`Upload failed (${put.status})`);
+      setPendingImage({ key, previewUrl: URL.createObjectURL(file) });
+    } catch {
+      setAttachError("Could not upload that photo. Try again.");
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
   async function send() {
-    if (!msg.trim() || loading || !historyLoaded) return;
+    if ((!msg.trim() && !pendingImage) || loading || !historyLoaded || uploadingImage) return;
     const userMsg = msg.trim();
-    setMessages((m) => [...m, { role: "user", content: userMsg }]);
+    const image = pendingImage;
+    setMessages((m) => [
+      ...m,
+      {
+        role: "user",
+        content: userMsg,
+        ...(image ? { imageKey: image.key, imageUrl: image.previewUrl } : {}),
+      },
+    ]);
     setMsg("");
+    setPendingImage(null);
     setLoading(true);
     setStreaming(true);
 
@@ -136,6 +240,7 @@ export default function Tutor() {
         headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
         body: JSON.stringify({
           message: userMsg,
+          ...(image ? { image_key: image.key } : {}),
           ...(topicId ? { topic_id: topicId } : {}),
         }),
       });
@@ -304,8 +409,20 @@ export default function Tutor() {
                       </div>
                     </div>
                   ) : (
-                    <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-ink px-3.5 py-2.5 text-sm leading-6 text-surface">
-                      {m.content}
+                    <div className="max-w-[85%] rounded-lg bg-ink px-3.5 py-2.5 text-sm leading-6 text-surface">
+                      {m.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element -- presigned/blob URLs are not Next image sources
+                        <img
+                          src={m.imageUrl}
+                          alt="Your uploaded working"
+                          className="mb-2 max-h-56 max-w-full rounded-md object-contain"
+                        />
+                      ) : m.imageKey ? (
+                        <div className="mb-2 text-[13px] text-surface/70">Photo attached</div>
+                      ) : null}
+                      {!(m.imageKey && m.content.startsWith("(student uploaded")) && m.content ? (
+                        <span className="whitespace-pre-wrap">{m.content}</span>
+                      ) : null}
                     </div>
                   )}
                 </div>
@@ -339,29 +456,90 @@ export default function Tutor() {
           </div>
         </div>
 
-        <div className="flex items-end gap-2 border-t border-rule px-4 py-3">
-          <input
-            value={msg}
-            onChange={(e) => setMsg(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
+        <div className="border-t border-rule px-4 py-3">
+          {pendingImage ? (
+            <div className="mb-2 flex items-center gap-2">
+              {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview */}
+              <img
+                src={pendingImage.previewUrl}
+                alt="Attached working"
+                className="h-12 w-12 rounded-md object-cover"
+              />
+              <span className="text-[13px] text-muted">
+                {uploadingImage ? "Uploading photo…" : "Photo attached"}
+              </span>
+              <button
+                type="button"
+                aria-label="Remove photo"
+                onClick={() => setPendingImage(null)}
+                className="grid h-7 w-7 place-items-center rounded-md border border-line text-sm text-muted hover:text-ink"
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
+          {attachError ? (
+            <p className="mb-2 text-[13px] text-negative">{attachError}</p>
+          ) : null}
+          <div className="flex items-end gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              aria-label="Attach a photo of your working"
+              onChange={(e) => {
+                void onPickImage(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              aria-label="Attach a photo of your working"
+              title="Attach a photo of your working"
+              disabled={loading || uploadingImage || !!pendingImage}
+              onClick={() => fileInputRef.current?.click()}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-control text-muted hover:text-ink disabled:opacity-50"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
+            </button>
+            <input
+              value={msg}
+              onChange={(e) => setMsg(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+              placeholder="Ask about the step you're stuck on…"
+              disabled={loading || !historyLoaded || uploadingImage}
+              aria-label="Message the tutor"
+              className="h-10 min-w-0 flex-1 rounded-md border border-control bg-surface px-3 text-sm text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-60"
+            />
+            <button
+              type="button"
+              onClick={send}
+              disabled={
+                loading || !historyLoaded || uploadingImage || (!msg.trim() && !pendingImage)
               }
-            }}
-            placeholder="Ask about the step you're stuck on…"
-            disabled={loading || !historyLoaded}
-            aria-label="Message the tutor"
-            className="h-10 min-w-0 flex-1 rounded-md border border-control bg-surface px-3 text-sm text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-60"
-          />
-          <button
-            type="button"
-            onClick={send}
-            disabled={loading || !historyLoaded || !msg.trim()}
-            className={btn("primary", "h-10 px-4")}
-          >
-            {streaming ? "Replying…" : "Send"}
-          </button>
+              className={btn("primary", "h-10 px-4")}
+            >
+              {streaming ? "Replying…" : "Send"}
+            </button>
+          </div>
         </div>
       </section>
     </div>

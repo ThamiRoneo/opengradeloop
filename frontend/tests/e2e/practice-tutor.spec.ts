@@ -313,3 +313,110 @@ test("tutor restores history after navigation and renders math without dollar de
   await expect(page.getByText("Help me solve for x")).toBeVisible();
   await expect(page.getByText("Start with the step you are stuck on")).toBeHidden();
 });
+
+test("tutor attaches a photo of student working and sends it with the message", async ({
+  page,
+}) => {
+  const tinyPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ5kAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const captured: { body: { image_key?: string } | null } = { body: null };
+  let uploadSeen = false;
+
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+  );
+  await page.route("**/api/v1/uploads/presigned", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        upload_url: "http://localhost:8000/api/v1/uploads/put-test",
+        key: "uploads/demo-user/work.png",
+      }),
+    }),
+  );
+  await page.route("**/api/v1/uploads/put-test", async (route) => {
+    uploadSeen = route.request().method() === "PUT";
+    await route.fulfill({ status: 200, body: "" });
+  });
+  await page.route("**/api/v1/uploads/access", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ url: "data:image/png;base64,abcd", key: "uploads/demo-user/work.png" }),
+    }),
+  );
+  await page.route("**/api/v1/tutor/chat", async (route) => {
+    captured.body = route.request().postDataJSON() as { image_key?: string };
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: "data: {\"token\":\"I can see your first line.\"}\n\ndata: {\"done\":true}\n\n",
+    });
+  });
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "working.png",
+    mimeType: "image/png",
+    buffer: tinyPng,
+  });
+
+  await expect(page.getByText("Photo attached")).toBeVisible();
+  await page.getByRole("button", { name: "Send" }).click();
+
+  await expect.poll(() => uploadSeen).toBe(true);
+  await expect.poll(() => captured.body).not.toBeNull();
+  expect(captured.body?.image_key).toBe("uploads/demo-user/work.png");
+  await expect(page.getByAltText("Your uploaded working")).toBeVisible();
+  await expect(page.getByText(/I can see your first line/)).toBeVisible();
+});
+
+test("visual working typesets plain fractions as stacked fractions", async ({ page }) => {
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        {
+          role: "assistant",
+          content: "Keep the same operation on both sides.",
+          visual: {
+            type: "steps",
+            steps: [
+              { label: "Start", expression: "3/4 x + 2 = 8" },
+              { label: "Next", expression: "3/4 x = 6", note: "What now?" },
+            ],
+          },
+        },
+        {
+          role: "assistant",
+          content: "Three of four equal parts:",
+          visual: { type: "fraction", numerator: 3, denominator: 4, label: "3/4" },
+        },
+        {
+          role: "assistant",
+          content: "On the number line:",
+          visual: {
+            type: "number_line",
+            min: 0,
+            max: 1,
+            step: 0.25,
+            points: [{ value: 0.75, label: "3/4" }],
+          },
+        },
+      ]),
+    }),
+  );
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+
+  // Two steps plus the labelled fraction bar are stacked by KaTeX.
+  await expect.poll(() => page.locator(".katex .frac-line").count()).toBeGreaterThanOrEqual(3);
+  const bodyText = await page.evaluate(() => document.body.innerText);
+  expect(bodyText).not.toContain("3/4");
+});

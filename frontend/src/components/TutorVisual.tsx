@@ -87,6 +87,49 @@ function fmt(n: number): string {
   return String(Math.round(n * 100) / 100);
 }
 
+/** SVG <text> cannot host KaTeX, so stack simple fraction labels manually. */
+function fractionLabel(label: string): { numerator: string; denominator: string } | null {
+  const match = /^(\d{1,3})\s*\/\s*(\d{1,3})$/.exec(label.trim());
+  if (!match) return null;
+  return { numerator: match[1], denominator: match[2] };
+}
+
+function SvgLabel({
+  label,
+  x,
+  y,
+  anchor = "middle",
+  className,
+}: {
+  label: string;
+  x: number;
+  y: number;
+  anchor?: "middle" | "start";
+  className?: string;
+}) {
+  const fraction = fractionLabel(label);
+  if (!fraction) {
+    return (
+      <text x={x} y={y} textAnchor={anchor} fontSize={11} className={className}>
+        {label}
+      </text>
+    );
+  }
+  const width = 8;
+  const left = anchor === "middle" ? x - width : x;
+  return (
+    <g>
+      <text x={x} y={y - 4} textAnchor={anchor} fontSize={10} className={className}>
+        {fraction.numerator}
+      </text>
+      <line x1={left} y1={y - 1} x2={left + width * 2} y2={y - 1} stroke="currentColor" strokeWidth={1} />
+      <text x={x} y={y + 11} textAnchor={anchor} fontSize={10} className={className}>
+        {fraction.denominator}
+      </text>
+    </g>
+  );
+}
+
 function isNum(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -330,15 +373,12 @@ function NumberLineView({ spec }: { spec: NumberLineVisual }) {
           <g key={i}>
             <circle cx={x(point.value)} cy={axisY} r={5} className="fill-accent" />
             {point.label ? (
-              <text
+              <SvgLabel
+                label={point.label}
                 x={x(point.value)}
-                y={axisY - 14}
-                textAnchor="middle"
-                fontSize={11}
+                y={axisY - 16}
                 className="fill-faint"
-              >
-                {point.label}
-              </text>
+              />
             ) : null}
           </g>
         ))}
@@ -533,14 +573,13 @@ function GraphView({ spec }: { spec: GraphVisual }) {
           <g key={i}>
             <circle cx={px(point.x)} cy={py(point.y)} r={4} className="fill-accent" />
             {point.label ? (
-              <text
+              <SvgLabel
+                label={point.label}
                 x={px(point.x) + 7}
                 y={py(point.y) - 7}
-                fontSize={11}
+                anchor="start"
                 className="fill-faint"
-              >
-                {point.label}
-              </text>
+              />
             ) : null}
           </g>
         ))}
