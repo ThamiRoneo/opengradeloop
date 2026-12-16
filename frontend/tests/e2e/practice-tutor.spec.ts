@@ -420,3 +420,31 @@ test("visual working typesets plain fractions as stacked fractions", async ({ pa
   const bodyText = await page.evaluate(() => document.body.innerText);
   expect(bodyText).not.toContain("3/4");
 });
+
+test("tutor does not duplicate the same equation when model repeats it", async ({ page }) => {
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        { role: "user", content: "Help me solve 3x + 5 = 20" },
+        {
+          role: "assistant",
+          content:
+            "What would you try first to get x by itself? $3x + 5 = 20$ 3x + 5 = 20",
+        },
+      ]),
+    }),
+  );
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+
+  await expect(page.getByText(/What would you try first/)).toBeVisible();
+  await expect(page.locator(".katex")).toHaveCount(1);
+  const bodyText = await page.evaluate(() => document.body.innerText);
+  expect(bodyText).not.toContain("$");
+  expect(bodyText).not.toContain("\\frac");
+  // The same equation should not appear as a duplicated rendered/plain copy.
+  expect(bodyText).not.toContain("3x + 5 = 20 3x + 5 = 20");
+});

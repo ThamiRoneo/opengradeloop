@@ -500,3 +500,88 @@ def test_tutor_chat_falls_back_to_photo_transcript_when_stream_rejects_images(mo
     second_user = [m for m in captured["streams"][1] if m["role"] == "user"][-1]
     assert isinstance(second_user["content"], str)
     assert "Student photo transcript: Problem: solve 2x = 10" in second_user["content"]
+
+def test_system_prompt_requires_socratic_first_turn_and_no_duplicate_math():
+    prompt = tutor_module.SYSTEM_PROMPT
+    assert "do not give a full worked solution" in prompt.lower()
+    assert "one guiding question" in prompt.lower()
+    assert "write each math expression only once" in prompt.lower()
+    assert "never write the same expression twice" in prompt.lower()
+
+
+def test_initial_solve_request_buffers_and_rewrites_full_solution(monkeypatch):
+    stored = {}
+
+    async def fake_stream(messages, model=None):
+        assert "Socratic math tutor" in messages[0]["content"]
+        yield "To solve the equation 3x + 5 = 20, subtract 5 from both sides.\n"
+        yield "3x = 15\n"
+        yield "Divide both sides by 3.\n"
+        yield "x = 5\n"
+        yield "Check your work: 3(5)+5=20."
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: stored.get(key))
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value, ttl=3600: stored.__setitem__(key, value))
+
+    try:
+        response = _client().post("/api/v1/tutor/chat", json={"message": "Help me solve 3x + 5 = 20"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    text = _sse_text(response.text)
+    assert "x = 5" not in text.lower().replace("x=5", "x = 5")
+    assert "subtract 5 from both sides" not in text.lower()
+    assert "check your work" not in text.lower()
+    assert "?" in text
+    assert "3x + 5 = 20" in text or "solve" in text.lower()
+    saved = stored["tutor:demo-user:default"][-1]["content"]
+    assert "x = 5" not in saved.lower().replace("x=5", "x = 5")
+    assert "?" in saved
+
+
+def test_explicit_answer_request_is_not_rewritten(monkeypatch):
+    stored = {}
+
+    async def fake_stream(messages, model=None):
+        yield "Step 1: subtract 5. Step 2: divide by 3. x = 5. Check your work: 20 = 20."
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: stored.get(key))
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value, ttl=3600: stored.__setitem__(key, value))
+
+    try:
+        response = _client().post("/api/v1/tutor/chat", json={"message": "Give me the answer to 3x + 5 = 20"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    text = _sse_text(response.text)
+    assert "x = 5" in text
+
+
+def test_follow_up_after_student_work_is_not_rewritten(monkeypatch):
+    stored = {
+        "tutor:demo-user:default": [
+            {"role": "user", "content": "Help me solve 3x + 5 = 20"},
+            {"role": "assistant", "content": "What would you try first to get x by itself?"},
+        ]
+    }
+
+    async def fake_stream(messages, model=None):
+        yield "Good start. After subtracting 5 you get 3x = 15. What should you do next?"
+
+    monkeypatch.setattr(tutor_module.llm_client, "stream_chat", fake_stream)
+    monkeypatch.setattr(tutor_module.session_service, "get", lambda key: stored.get(key))
+    monkeypatch.setattr(tutor_module.session_service, "set", lambda key, value, ttl=3600: stored.__setitem__(key, value))
+
+    try:
+        response = _client().post("/api/v1/tutor/chat", json={"message": "Subtract 5 from both sides"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    text = _sse_text(response.text)
+    assert "3x = 15" in text
+    assert "What should you do next?" in text
