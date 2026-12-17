@@ -314,6 +314,90 @@ test("tutor restores history after navigation and renders math without dollar de
   await expect(page.getByText("Start with the step you are stuck on")).toBeHidden();
 });
 
+test("tutor shows a replying status while waiting and restores focus after reply", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+  );
+
+  let releaseReply!: () => void;
+  const replyGate = new Promise<void>((resolve) => {
+    releaseReply = resolve;
+  });
+  await page.route("**/api/v1/tutor/chat", async (route) => {
+    await replyGate;
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body:
+        'data: {"token":"What is left after that step?"}\n\ndata: {"done":true}\n\n',
+    });
+  });
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+  const composer = page.getByLabel("Message the tutor");
+  await composer.fill("x + 2 = 5");
+  await composer.press("Enter");
+
+  await expect(page.getByRole("button", { name: /Replying/ })).toBeVisible();
+  await expect(page.getByText("Thinking")).toBeVisible();
+  releaseReply();
+  await expect(page.getByText(/What is left after that step/)).toBeVisible();
+  await expect(composer).toBeFocused();
+});
+
+test("tutor voice input appends recognized speech to the draft without auto-sending", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/mastery/**", (route) => route.fulfill(emptyMastery));
+  await page.route("**/api/v1/tutor/history", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+  );
+
+  await page.addInitScript(() => {
+    class MockSpeechRecognition {
+      continuous = false;
+      interimResults = false;
+      lang = "en-US";
+      onresult: ((event: any) => void) | null = null;
+      onerror: ((event: any) => void) | null = null;
+      onend: (() => void) | null = null;
+      start() {
+        (window as any).__mockSpeechRecognition = this;
+      }
+      stop() {
+        this.onend?.();
+      }
+      abort() {
+        this.onend?.();
+      }
+    }
+    (window as any).SpeechRecognition = MockSpeechRecognition;
+    (window as any).webkitSpeechRecognition = MockSpeechRecognition;
+  });
+
+  await page.goto("/tutor", { waitUntil: "domcontentloaded" });
+  const composer = page.getByLabel("Message the tutor");
+  await composer.fill("Solve");
+
+  await page.getByRole("button", { name: "Start voice input" }).click();
+  await expect(page.getByText("Listening")).toBeVisible();
+
+  await page.evaluate(() => {
+    const recognition = (window as any).__mockSpeechRecognition;
+    recognition.onresult?.({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: " 3x plus 5 equals 20" }, length: 1 }],
+    });
+  });
+
+  await page.getByRole("button", { name: "Stop recording" }).click();
+  await expect(composer).toHaveValue("Solve 3x plus 5 equals 20");
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+});
+
 test("tutor attaches a photo of student working and sends it with the message", async ({
   page,
 }) => {
