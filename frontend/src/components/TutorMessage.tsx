@@ -365,18 +365,6 @@ function normalizeFractions(tex: string): string {
   );
 }
 
-/** KaTeX leaves `3/4` as a slash; students expect a stacked fraction. */
-function normalizeFractions(tex: string): string {
-  if (tex.includes("\\frac") || tex.includes("\\dfrac") || tex.includes("\\tfrac")) {
-    return tex;
-  }
-  return tex.replace(
-    /(^|[^\d/])(\d{1,3})\s*\/\s*(\d{1,3})(?!\d)/g,
-    (_, prefix: string, numerator: string, denominator: string) =>
-      `${prefix}\\frac{${numerator}}{${denominator}}`,
-  );
-}
-
 function renderMath(tex: string, display: boolean): string | null {
   try {
     return katex.renderToString(normalizeFractions(tex), {
