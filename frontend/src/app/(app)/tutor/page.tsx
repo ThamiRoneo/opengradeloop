@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Mic, Paperclip, SendHorizontal, Square, X } from "lucide-react";
 import api, { API_BASE, getAuthHeaders } from "@/lib/api";
 import TutorMessage from "@/components/TutorMessage";
 import TutorVisual, { type VisualSpec } from "@/components/TutorVisual";
-import { Notice, PageHead, btn } from "@/components/ui";
+import { PageHead, btn } from "@/components/ui";
 import { pctValue, titleCase } from "@/lib/format";
 
 type Topic = {
@@ -28,149 +29,212 @@ const SUGGESTIONS = [
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
+type SpeechRecognitionAlternativeLike = {
+  transcript: string;
+};
+
+type SpeechRecognitionResultLike = {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+};
+
+type SpeechRecognitionResultListLike = {
+  length: number;
+  [index: number]: SpeechRecognitionResultLike;
+};
+
+type SpeechRecognitionEventLike = Event & {
+  resultIndex: number;
+  results: SpeechRecognitionResultListLike;
+};
+
+type SpeechRecognitionErrorEventLike = Event & {
+  error: string;
+};
+
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+};
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === "undefined") return null;
+  const w = window as Window & {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
 async function downscaleImage(file: File): Promise<File> {
   try {
     const bitmap = await createImageBitmap(file);
-    const maxDim = 1600;
-    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-    if (scale >= 1) return file;
+    const maxSide = 1600;
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.type === "image/jpeg") {
+      bitmap.close();
+      return file;
+    }
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     const ctx = canvas.getContext("2d");
-    if (!ctx) return file;
+    if (!ctx) {
+      bitmap.close();
+      return file;
+    }
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", 0.85),
     );
-    return blob ? new File([blob], "working-photo.jpg", { type: "image/jpeg" }) : file;
+    if (!blob) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, ".jpg"), {
+      type: "image/jpeg",
+    });
   } catch {
     return file;
   }
 }
 
+function ThinkingDots() {
+  return (
+    <span className="tutor-thinking-dots" aria-hidden="true">
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+function ListeningBars() {
+  return (
+    <span className="tutor-listen-bars" aria-hidden="true">
+      <span />
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+function TutorReplyStatus({ label }: { label: string }) {
+  return (
+    <span className="inline-flex items-center gap-2 text-faint" role="status" aria-live="polite">
+      <span>{label}</span>
+      <ThinkingDots />
+    </span>
+  );
+}
+
 export default function Tutor() {
   const [messages, setMessages] = useState<
-    {
-      role: "user" | "assistant";
-      content: string;
-      visual?: VisualSpec;
-      imageKey?: string;
-      imageUrl?: string;
-    }[]
-  >([
-    {
-      role: "assistant",
-      content: WELCOME_MESSAGE,
-    },
-  ]);
+    { role: "user" | "assistant"; content: string; image?: string; visual?: VisualSpec }[]
+  >([]);
   const [msg, setMsg] = useState("");
-  const [pendingImage, setPendingImage] = useState<{ key: string; previewUrl: string } | null>(
-    null,
-  );
+  const [pendingImage, setPendingImage] = useState<{
+    key: string;
+    previewUrl: string;
+  } | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
-  const [attachError, setAttachError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachError, setAttachError] = useState("");
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [topicId, setTopicId] = useState("");
+  const [speechSupported] = useState(() => getSpeechRecognitionCtor() !== null);
+  const [listening, setListening] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState("");
+  const [speechError, setSpeechError] = useState("");
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const restoreFocusRef = useRef(false);
+  const msgRef = useRef("");
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    let alive = true;
-    const requestedTopicId =
-      typeof window !== "undefined"
-        ? new URLSearchParams(window.location.search).get("topic_id")
-        : null;
-    api
-      .get("/mastery/")
-      .then((res) => {
-        if (!alive) return;
-        const rows: Topic[] = Array.isArray(res.data?.data) ? res.data.data : [];
-        setTopics(rows);
-        if (
-          requestedTopicId &&
-          rows.some((row) => row.topic_id === requestedTopicId)
-        ) {
-          setTopicId(requestedTopicId);
-        }
-      })
-      .catch(() => {
-        // Topic selection is optional; the tutor still works without it.
-      });
+    msgRef.current = msg;
+  }, [msg]);
+
+  useEffect(() => {
     return () => {
-      alive = false;
+      recognitionRef.current?.abort();
+      recognitionRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    let alive = true;
     api
-      .get("/tutor/history")
-      .then(async (res) => {
-        if (!alive) return;
-        const raw: unknown = Array.isArray(res.data) ? res.data : res.data?.messages;
-        const cleaned: {
-          role: "user" | "assistant";
-          content: string;
-          visual?: VisualSpec;
-          imageKey?: string;
-        }[] = Array.isArray(raw)
-          ? raw.flatMap((item) => {
-              if (!item || typeof item !== "object") return [];
-              const { role, content, visual, image_key } = item as {
-                role?: unknown;
-                content?: unknown;
-                visual?: unknown;
-                image_key?: unknown;
-              };
-              if (!((role === "user" || role === "assistant") && typeof content === "string")) {
-                return [];
-              }
-              const message: {
-                role: "user" | "assistant";
-                content: string;
-                visual?: VisualSpec;
-                imageKey?: string;
-              } = { role, content };
-              if (visual && typeof visual === "object") {
-                message.visual = visual as VisualSpec;
-              }
-              if (typeof image_key === "string" && image_key) {
-                message.imageKey = image_key;
-              }
-              return [message];
-            })
-          : [];
-        const withImages = await Promise.all(
-          cleaned.map(async (message) => {
-            if (!message.imageKey) return message;
-            try {
-              const access = await api.get("/uploads/access", {
-                params: { key: message.imageKey },
-              });
-              const url = (access.data as { url?: string })?.url;
-              return url ? { ...message, imageUrl: url } : message;
-            } catch {
-              return message;
-            }
-          }),
-        );
-        if (alive && withImages.length > 0) {
-          setMessages(withImages);
+      .get("/mastery/")
+      .then((r) => {
+        const raw = r.data?.data ?? r.data ?? [];
+        const loaded = Array.isArray(raw) ? raw : [];
+        setTopics(loaded);
+        const ready = loaded.filter((t: Topic) => t.ready && t.topic_id);
+        if (ready.length > 0) {
+          ready.sort((a: Topic, b: Topic) => (a.score ?? 1) - (b.score ?? 1));
+          if (ready[0].topic_id) setTopicId(ready[0].topic_id);
         }
       })
+      .catch(() => setTopics([]));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get("/tutor/history")
+      .then(async (r) => {
+        const history = (r.data ?? []) as {
+          role: "user" | "assistant";
+          content: string;
+          image_key?: string;
+          visual?: unknown;
+        }[];
+        const hydrated = await Promise.all(
+          history.map(async (message) => {
+            let image: string | undefined;
+            if (message.image_key) {
+              try {
+                const access = await api.get("/uploads/access", {
+                  params: { key: message.image_key },
+                });
+                image = access.data?.url as string | undefined;
+              } catch {
+                image = undefined;
+              }
+            }
+            return {
+              role: message.role,
+              content: message.content,
+              image,
+              visual: (message.visual ?? undefined) as VisualSpec | undefined,
+            };
+          }),
+        );
+        if (active) setMessages(hydrated);
+      })
       .catch(() => {
-        // Keep the welcome state if history is unavailable; sending still
-        // uses the backend's server-side session memory.
+        if (active) setMessages([]);
       })
       .finally(() => {
-        if (alive) setHistoryLoaded(true);
+        if (active) setHistoryLoaded(true);
       });
+
     return () => {
-      alive = false;
+      active = false;
     };
   }, []);
 
@@ -178,281 +242,388 @@ export default function Tutor() {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, streaming]);
 
-  async function onPickImage(file: File | undefined) {
-    setAttachError(null);
+  useEffect(() => {
+    return () => {
+      if (pendingImage?.previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(pendingImage.previewUrl);
+      }
+    };
+  }, [pendingImage]);
+
+  async function onPickImage(file?: File) {
     if (!file) return;
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
       setAttachError("Use a PNG, JPG, or WebP photo.");
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      setAttachError("That photo is too large (max 10 MB).");
+      setAttachError("Photo is too large (10 MB max).");
       return;
     }
+    setAttachError("");
     setUploadingImage(true);
     try {
-      const toUpload = await downscaleImage(file);
+      const prepared = await downscaleImage(file);
       const presign = await api.post("/uploads/presigned", {
-        filename: toUpload.name || file.name,
-        content_type: toUpload.type || file.type,
+        filename: prepared.name,
+        content_type: prepared.type || "image/jpeg",
       });
-      const { upload_url: uploadUrl, key } = presign.data as {
+      const { upload_url, key } = presign.data as {
         upload_url: string;
         key: string;
       };
-      const put = await fetch(uploadUrl, {
+      const upload = await fetch(upload_url, {
         method: "PUT",
-        headers: { "Content-Type": toUpload.type || file.type },
-        body: toUpload,
+        headers: {
+          "Content-Type": prepared.type || "image/jpeg",
+          ...(await getAuthHeaders()),
+        },
+        body: prepared,
       });
-      if (!put.ok) throw new Error(`Upload failed (${put.status})`);
-      setPendingImage({ key, previewUrl: URL.createObjectURL(file) });
+      if (!upload.ok) throw new Error("Upload failed");
+      if (pendingImage?.previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(pendingImage.previewUrl);
+      }
+      setPendingImage({ key, previewUrl: URL.createObjectURL(prepared) });
     } catch {
-      setAttachError("Could not upload that photo. Try again.");
+      setAttachError("Photo upload did not go through. Try again.");
     } finally {
       setUploadingImage(false);
     }
   }
 
-  async function send() {
-    if ((!msg.trim() && !pendingImage) || loading || !historyLoaded || uploadingImage) return;
-    const userMsg = msg.trim();
-    const image = pendingImage;
-    setMessages((m) => [
-      ...m,
-      {
-        role: "user",
-        content: userMsg,
-        ...(image ? { imageKey: image.key, imageUrl: image.previewUrl } : {}),
-      },
-    ]);
+  function stopListening() {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.stop();
+      } catch {
+        // Ignore stop errors from browsers that already ended recognition.
+      }
+    }
+    setListening(false);
+    setInterimTranscript("");
+  }
+
+  function startListening() {
+    if (loading || uploadingImage || listening) return;
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setSpeechError("Voice input is not supported in this browser.");
+      return;
+    }
+
+    setSpeechError("");
+    setInterimTranscript("");
+
+    const recognition = new Ctor();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
+
+    recognition.onresult = (event: SpeechRecognitionEventLike) => {
+      let finalChunk = "";
+      let interimChunk = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const transcript = result?.[0]?.transcript ?? "";
+        if (result?.isFinal) finalChunk += transcript;
+        else interimChunk += transcript;
+      }
+      if (finalChunk) {
+        const cleaned = finalChunk.trim();
+        if (cleaned) {
+          setMsg((prev) => {
+            const base = prev.trimEnd();
+            return base ? `${base} ${cleaned}` : cleaned;
+          });
+        }
+      }
+      setInterimTranscript(interimChunk.trim());
+    };
+
+    recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
+      const code = event.error;
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        setSpeechError("Microphone access was blocked. Allow microphone access and try again.");
+      } else if (code === "no-speech") {
+        setSpeechError("No speech was detected. Try again.");
+      } else if (code === "audio-capture") {
+        setSpeechError("No microphone was found. Check your microphone and try again.");
+      } else if (code === "aborted") {
+        setSpeechError("");
+      } else {
+        setSpeechError("Voice input could not hear that. Try again.");
+      }
+      recognitionRef.current = null;
+      setListening(false);
+      setInterimTranscript("");
+    };
+
+    recognition.onend = () => {
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null;
+        setListening(false);
+        setInterimTranscript("");
+      }
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setListening(true);
+      composerRef.current?.focus({ preventScroll: true });
+    } catch {
+      recognitionRef.current = null;
+      setListening(false);
+      setSpeechError("Voice input could not start. Try again.");
+    }
+  }
+
+  function toggleListening() {
+    if (listening) {
+      stopListening();
+      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+      return;
+    }
+    startListening();
+  }
+
+  async function send(text?: string) {
+    const content = (text ?? msg).trim();
+    if ((!content && !pendingImage) || loading || !historyLoaded || uploadingImage || listening) return;
+
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    restoreFocusRef.current =
+      active === composerRef.current ||
+      (active instanceof HTMLElement && active.dataset.tutorSend === "true");
+
+    const imageKey = pendingImage?.key;
+    const imagePreview = pendingImage?.previewUrl;
+    const userMsg = {
+      role: "user" as const,
+      content,
+      image: imagePreview,
+    };
+    setMessages((p) => [...p, userMsg]);
     setMsg("");
     setPendingImage(null);
+    setAttachError("");
+    setSpeechError("");
     setLoading(true);
     setStreaming(true);
-
-    const assistantIdx = messages.length + 1;
-    setMessages((m) => [...m, { role: "assistant", content: "" }]);
+    setMessages((p) => [...p, { role: "assistant", content: "" }]);
 
     try {
-      const res = await fetch(`${API_BASE}/tutor/chat`, {
+      const response = await fetch(`${API_BASE}/tutor/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(await getAuthHeaders()) },
+        headers: {
+          "Content-Type": "application/json",
+          ...(await getAuthHeaders()),
+        },
         body: JSON.stringify({
-          message: userMsg,
-          ...(image ? { image_key: image.key } : {}),
+          message: content,
+          ...(imageKey ? { image_key: imageKey } : {}),
           ...(topicId ? { topic_id: topicId } : {}),
         }),
       });
-
-      if (!res.ok) {
-        const body = await res.text();
-        let detail = body;
-        try {
-          const parsed = JSON.parse(body);
-          if (typeof parsed.detail === "string") detail = parsed.detail;
-        } catch {}
-        throw new Error(
-          detail
-            ? `Tutor request failed (${res.status}): ${detail}`
-            : `Tutor request failed (${res.status})`
-        );
+      if (!response.ok || !response.body) {
+        throw new Error("Tutor request failed");
       }
 
-      const reader = res.body?.getReader();
+      const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let full = "";
       let buffer = "";
-      let receivedVisual = false;
+      let sawAssistantText = false;
+      let sawVisual = false;
 
-      const handleEvent = (event: string) => {
-        if (!event.startsWith("data: ")) return;
-        const data = event.slice(6);
-        if (data === "[DONE]") return;
-        try {
-          const j = JSON.parse(data);
-          if (typeof j.token === "string") {
-            full += j.token;
-            setMessages((m) => {
-              const next = [...m];
-              next[assistantIdx] = {
-                role: "assistant",
-                content: full,
-                visual: next[assistantIdx]?.visual,
-              };
-              return next;
-            });
-          } else if (j.visual && typeof j.visual === "object") {
-            receivedVisual = true;
-            const visual = j.visual as VisualSpec;
-            setMessages((m) => {
-              const next = [...m];
-              next[assistantIdx] = {
-                role: "assistant",
-                content: next[assistantIdx]?.content ?? full,
-                visual,
-              };
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() ?? "";
+
+        for (const event of events) {
+          const line = event
+            .split("\n")
+            .find((entry) => entry.startsWith("data: "));
+          if (!line) continue;
+          const payload = JSON.parse(line.slice(6)) as {
+            token?: string;
+            visual?: unknown;
+            error?: string;
+            done?: boolean;
+          };
+          if (payload.error) throw new Error(payload.error);
+          if (payload.token) {
+            sawAssistantText = true;
+            const token = payload.token;
+            setMessages((p) => {
+              const next = [...p];
+              const last = next[next.length - 1];
+              if (last?.role === "assistant") {
+                next[next.length - 1] = {
+                  ...last,
+                  content: last.content + token,
+                };
+              }
               return next;
             });
           }
-        } catch {}
-      };
-
-      while (reader) {
-        const { done, value } = await reader.read();
-        buffer += decoder.decode(value, { stream: !done });
-        const events = buffer.split("\n\n");
-        buffer = events.pop() ?? "";
-        for (const event of events) handleEvent(event);
-        if (done) break;
+          if (Object.prototype.hasOwnProperty.call(payload, "visual")) {
+            const visual = payload.visual as VisualSpec | null;
+            if (visual) sawVisual = true;
+            setMessages((p) => {
+              const next = [...p];
+              const last = next[next.length - 1];
+              if (last?.role === "assistant") {
+                next[next.length - 1] = {
+                  ...last,
+                  visual: visual ?? undefined,
+                };
+              }
+              return next;
+            });
+          }
+          if (payload.done) break;
+        }
       }
-      handleEvent(buffer);
 
-      if (!full && !receivedVisual) {
-        throw new Error("The tutor returned an empty response. Please try again.");
+      if (!sawAssistantText && !sawVisual) {
+        throw new Error("Tutor returned an empty response");
       }
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "The tutor is unavailable. Please try again.";
-      setMessages((m) => {
-        const next = [...m];
-        next[assistantIdx] = {
-          role: "assistant",
-          content: message,
-          visual: next[assistantIdx]?.visual,
-        };
+    } catch {
+      setMessages((p) => {
+        const next = [...p];
+        const last = next[next.length - 1];
+        if (last?.role === "assistant") {
+          next[next.length - 1] = {
+            ...last,
+            content: "Something went wrong. Try again in a moment.",
+          };
+        }
         return next;
       });
     } finally {
       setLoading(false);
       setStreaming(false);
+      if (restoreFocusRef.current) {
+        requestAnimationFrame(() => {
+          const activeEl = document.activeElement;
+          const movedAway =
+            activeEl &&
+            activeEl !== document.body &&
+            activeEl !== document.documentElement &&
+            activeEl !== composerRef.current;
+          if (!movedAway) {
+            composerRef.current?.focus({ preventScroll: true });
+          }
+        });
+      }
     }
   }
 
-  const activeTopic = topics.find((t) => t.topic_id === topicId);
-  const missing = activeTopic?.missing_prerequisites ?? [];
-  const untouched =
-    messages.length === 1 && messages[0].content === WELCOME_MESSAGE;
+  const hasStarted = messages.length > 0;
+  const composerDisabled = loading || !historyLoaded || uploadingImage || listening;
+  const canSend = !composerDisabled && (!!msg.trim() || !!pendingImage);
 
   return (
-    <div className="space-y-4">
+    <div className="mx-auto max-w-4xl">
       <PageHead
         title="Tutor"
-        sub="Socratic guidance: questions first, answers when you have earned them."
-        actions={<span className="text-[13px] text-faint">Socratic mode</span>}
+        sub="A place to think through a problem, not a place to collect an answer."
       />
 
-      {missing.length > 0 ? (
-        <Notice tone="warning">
-          {titleCase(activeTopic?.topic ?? activeTopic?.name)} is still blocked by{" "}
-          {missing.map((p) => titleCase(p.name)).join(", ")}. The tutor works at
-          the level your record shows.
-        </Notice>
-      ) : null}
-
-      <section className="flex h-[calc(100dvh-12rem)] min-h-[460px] flex-col overflow-hidden rounded-lg border border-line bg-surface">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-rule px-5 py-2.5">
-          <div className="flex items-center gap-2.5">
-            <label htmlFor="tutor-topic" className="text-[13px] text-faint">
-              Topic
-            </label>
+      <section className="mt-6 flex min-h-[calc(100dvh-11rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule px-4 py-3">
+          <div className="text-[13px] text-muted">Socratic mode, on by default</div>
+          <label className="flex items-center gap-2 text-[13px] text-muted">
+            <span>Topic</span>
             <select
-              id="tutor-topic"
               value={topicId}
               onChange={(e) => setTopicId(e.target.value)}
-              className="h-8 max-w-[220px] rounded-md border border-control bg-surface px-2 text-[13px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-ink"
+              aria-label="Tutor topic"
+              className="h-8 max-w-[16rem] rounded-md border border-control bg-surface px-2 text-sm text-ink"
             >
-              <option value="">General mathematics</option>
-              {topics.map((t) => (
-                <option key={t.topic_id} value={t.topic_id}>
-                  {titleCase(t.topic ?? t.name)}
-                </option>
-              ))}
+              <option value="">General</option>
+              {topics
+                .filter((t) => t.ready && t.topic_id)
+                .map((t) => (
+                  <option key={t.topic_id} value={t.topic_id}>
+                    {titleCase(t.topic || t.name || "Topic")} (
+                    {pctValue(t.score ?? 0)}%)
+                  </option>
+                ))}
             </select>
-          </div>
-          <span className="text-[13px] text-faint">
-            {activeTopic ? (
-              <>
-                Mastery <span className="num text-ink">{pctValue(activeTopic.score)}%</span>
-                {missing.length > 0 ? " · prerequisite open" : " · one step at a time"}
-              </>
-            ) : (
-              "One step at a time"
-            )}
-          </span>
+          </label>
         </div>
 
-        <div className="flex-1 overflow-y-auto scrollbar-thin px-5 py-4">
-          <div
-            className={`flex min-h-full flex-col gap-4 ${
-              untouched ? "justify-center" : "justify-end"
-            }`}
-          >
-            <div className="space-y-3">
-              {messages.map((m, i) => (
-                <div
-                  key={i}
-                  className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
-                >
-                  {m.role === "assistant" ? (
-                    <div className="max-w-[88%]">
-                      <div className="mb-1 text-[13px] font-medium text-faint">Tutor</div>
-                      <div className="whitespace-pre-wrap rounded-lg border border-line bg-raised px-3.5 py-2.5 text-sm leading-6 text-ink">
-                        {m.content ? (
-                          <TutorMessage content={m.content} />
-                        ) : m.visual ? null : (
-                          <span className="text-faint">Writing a reply…</span>
-                        )}
-                        {m.visual ? <TutorVisual spec={m.visual} /> : null}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="max-w-[85%] rounded-lg bg-ink px-3.5 py-2.5 text-sm leading-6 text-surface">
-                      {m.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element -- presigned/blob URLs are not Next image sources
-                        <img
-                          src={m.imageUrl}
-                          alt="Your uploaded working"
-                          className="mb-2 max-h-56 max-w-full rounded-md object-contain"
-                        />
-                      ) : m.imageKey ? (
-                        <div className="mb-2 text-[13px] text-surface/70">Photo attached</div>
-                      ) : null}
-                      {!(m.imageKey && m.content.startsWith("(student uploaded")) && m.content ? (
-                        <span className="whitespace-pre-wrap">{m.content}</span>
-                      ) : null}
-                    </div>
-                  )}
+        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+          <div className="mx-auto max-w-2xl space-y-4">
+            {!hasStarted ? (
+              <div className="pt-10">
+                <div className="max-w-[36rem] text-[15px] leading-7 text-ink">
+                  {WELCOME_MESSAGE}
                 </div>
-              ))}
-              <div ref={endRef} />
-            </div>
-
-            {untouched ? (
-              <div className="mx-auto w-full max-w-lg border-t border-rule pt-4">
-                <p className="text-[13px] font-medium text-muted">
-                  Start with the step you are stuck on
-                </p>
-                <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                <div className="mt-6 grid gap-2 sm:grid-cols-2">
                   {SUGGESTIONS.map((s) => (
                     <button
                       key={s}
                       type="button"
-                      onClick={() => setMsg(s)}
-                      className="rounded-md border border-line bg-surface px-3 py-2 text-left text-[13px] leading-5 text-muted transition-colors hover:border-control hover:text-ink"
+                      onClick={() => void send(s)}
+                      disabled={!historyLoaded || loading || uploadingImage || listening}
+                      className="rounded-md border border-line bg-surface px-3 py-2.5 text-left text-[13px] leading-5 text-muted hover:border-control hover:bg-raised hover:text-ink disabled:opacity-60"
                     >
                       {s}
                     </button>
                   ))}
                 </div>
-                <p className="mt-3 text-[13px] leading-5 text-faint">
+                <p className="mt-6 text-[13px] leading-5 text-faint">
                   Bring your working, not only the final answer. The tutor reads
                   it before replying.
                 </p>
               </div>
-            ) : null}
+            ) : (
+              messages.map((m, i) => (
+                <div
+                  key={i}
+                  className={
+                    m.role === "user"
+                      ? "flex justify-end"
+                      : "border-l-2 border-line pl-4"
+                  }
+                >
+                  {m.role === "user" ? (
+                    <div className="max-w-[85%] rounded-lg border border-line bg-raised px-3.5 py-2.5 text-sm leading-6 text-ink">
+                      {m.image ? (
+                        /* eslint-disable-next-line @next/next/no-img-element -- user upload/local preview */
+                        <img
+                          src={m.image}
+                          alt="Your uploaded working"
+                          className="mb-2 max-h-56 rounded-md object-contain"
+                        />
+                      ) : null}
+                      {m.content ? <div>{m.content}</div> : null}
+                    </div>
+                  ) : (
+                    <div className="max-w-[42rem] text-[15px] leading-7 text-muted">
+                      {m.content ? (
+                        <TutorMessage content={m.content} />
+                      ) : m.visual ? null : (
+                        <TutorReplyStatus label="Thinking" />
+                      )}
+                      {m.visual ? <TutorVisual spec={m.visual} /> : null}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+            <div ref={endRef} />
           </div>
         </div>
 
@@ -472,15 +643,39 @@ export default function Tutor() {
                 type="button"
                 aria-label="Remove photo"
                 onClick={() => setPendingImage(null)}
-                className="grid h-7 w-7 place-items-center rounded-md border border-line text-sm text-muted hover:text-ink"
+                className="grid h-7 w-7 place-items-center rounded-md border border-line text-muted transition-colors hover:bg-raised hover:text-ink"
               >
-                ×
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           ) : null}
+
           {attachError ? (
             <p className="mb-2 text-[13px] text-negative">{attachError}</p>
           ) : null}
+
+          {speechError ? (
+            <p className="mb-2 text-[13px] text-negative" role="status" aria-live="polite">
+              {speechError}
+            </p>
+          ) : null}
+
+          {listening ? (
+            <div className="mb-2 flex items-center gap-2 text-[13px] text-muted" role="status" aria-live="polite">
+              <span className="relative inline-flex h-2 w-2">
+                <span className="tutor-listen-ring absolute inset-0 rounded-full bg-negative/40" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-negative" />
+              </span>
+              <span>Listening</span>
+              <ListeningBars />
+              {interimTranscript ? (
+                <span className="truncate text-faint">“{interimTranscript}”</span>
+              ) : (
+                <span className="text-faint">Speak, then stop when you’re done.</span>
+              )}
+            </div>
+          ) : null}
+
           <div className="flex items-end gap-2">
             <input
               ref={fileInputRef}
@@ -497,47 +692,71 @@ export default function Tutor() {
               type="button"
               aria-label="Attach a photo of your working"
               title="Attach a photo of your working"
-              disabled={loading || uploadingImage || !!pendingImage}
+              disabled={loading || uploadingImage || !!pendingImage || listening}
               onClick={() => fileInputRef.current?.click()}
-              className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-control text-muted hover:text-ink disabled:opacity-50"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-control text-muted transition-colors hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-50"
             >
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-              </svg>
+              <Paperclip className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
+
+            {speechSupported ? (
+              <button
+                type="button"
+                aria-label={listening ? "Stop recording" : "Start voice input"}
+                title={listening ? "Stop recording" : "Voice input"}
+                aria-pressed={listening}
+                disabled={loading || uploadingImage || !historyLoaded}
+                onClick={toggleListening}
+                className={
+                  listening
+                    ? "relative grid h-10 w-10 shrink-0 place-items-center rounded-md border border-negative/30 bg-negative-soft text-negative transition-colors hover:bg-negative-soft/80 disabled:pointer-events-none disabled:opacity-50"
+                    : "grid h-10 w-10 shrink-0 place-items-center rounded-md border border-control text-muted transition-colors hover:bg-raised hover:text-ink disabled:pointer-events-none disabled:opacity-50"
+                }
+              >
+                {listening ? (
+                  <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+                ) : (
+                  <Mic className="h-[18px] w-[18px]" aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
+
             <input
+              ref={composerRef}
               value={msg}
-              onChange={(e) => setMsg(e.target.value)}
+              onChange={(e) => {
+                setMsg(e.target.value);
+                if (speechError) setSpeechError("");
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  send();
+                  void send();
                 }
               }}
-              placeholder="Ask about the step you're stuck on…"
+              placeholder={listening ? "Listening… you can also type here" : "Ask about the step you're stuck on…"}
               disabled={loading || !historyLoaded || uploadingImage}
               aria-label="Message the tutor"
-              className="h-10 min-w-0 flex-1 rounded-md border border-control bg-surface px-3 text-sm text-ink outline-none placeholder:text-faint focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-60"
+              className="h-10 min-w-0 flex-1 rounded-md border border-control bg-surface px-3 text-sm text-ink outline-none placeholder:text-faint transition-colors focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-60"
             />
             <button
               type="button"
-              onClick={send}
-              disabled={
-                loading || !historyLoaded || uploadingImage || (!msg.trim() && !pendingImage)
-              }
-              className={btn("primary", "h-10 px-4")}
+              data-tutor-send="true"
+              onClick={() => void send()}
+              disabled={!canSend}
+              className={btn("primary", "h-10 min-w-[5.5rem] px-4")}
             >
-              {streaming ? "Replying…" : "Send"}
+              {streaming ? (
+                <span className="inline-flex items-center gap-2">
+                  <ThinkingDots />
+                  <span>Replying</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-2">
+                  <SendHorizontal className="h-4 w-4" aria-hidden="true" />
+                  <span>Send</span>
+                </span>
+              )}
             </button>
           </div>
         </div>

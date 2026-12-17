@@ -501,6 +501,7 @@ def test_tutor_chat_falls_back_to_photo_transcript_when_stream_rejects_images(mo
     assert isinstance(second_user["content"], str)
     assert "Student photo transcript: Problem: solve 2x = 10" in second_user["content"]
 
+
 def test_system_prompt_requires_socratic_first_turn_and_no_duplicate_math():
     prompt = tutor_module.SYSTEM_PROMPT
     assert "do not give a full worked solution" in prompt.lower()
