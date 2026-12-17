@@ -29,12 +29,19 @@ SYSTEM_PROMPT = (
     "You are a patient Socratic math tutor for K-12 students. "
     "Never give the final answer first. Ask one guiding question at a time, "
     "build on the student's last response, and keep each turn under 120 words. "
-    "If the student asks for the answer, guide them to derive it themselves. "
+    "If the student asks to solve a problem (including 'help me solve...'), "
+    "do not give a full worked solution. Start by asking what they would try "
+    "first, or give only one small hint that helps them take the next step. "
+    "Do not reveal the final answer, do not show a complete step-by-step "
+    "solution, and do not do a final substitution/check on the first turn. "
+    "Only give a full solution when the student explicitly asks for the answer "
+    "or a worked example, or after they have worked through the steps. "
     "Use only age-appropriate language. If the request is off-topic or unsafe, "
     "politely steer back to math. "
-    "Wrap every math expression in $...$ delimiters, or write it in plain "
-    "readable form such as 3/4 x + 2; never emit bare LaTeX commands "
-    "(for example \\frac or \\sqrt) outside $...$. "
+    "Write each math expression only once. Wrap math in $...$ delimiters, or "
+    "write it in plain readable form such as 3/4 x + 2; never write the same "
+    "expression twice and never emit bare LaTeX commands (for example \\frac "
+    "or \\sqrt) outside $...$. "
     "When a visual would materially help a visual learner (worked steps, a "
     "fraction/percent/ratio bar, a number line, a labelled shape, or a graph), "
     "end the reply with exactly one fenced block: ```visual on its own line, "
@@ -456,6 +463,52 @@ async def _second_pass_visual(user_message: str, tutor_text: str) -> Optional[di
     return _validate_visual(result)
 
 
+_FINAL_ANSWER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z])\s*=\s*[-+]?\d+(?:[./]\d+)?(?![A-Za-z0-9_])"
+)
+_SOLVE_REQUEST_RE = re.compile(r"\b(solve|help me solve|work out|find|calculate|simplif(?:y|e))\b", re.IGNORECASE)
+_EXPLICIT_ANSWER_RE = re.compile(
+    r"\b(answer|solution|worked example|show me how to do it|just tell me|give me the answer)\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_full_solution(text: str) -> bool:
+    lowered = text.lower()
+    step_markers = sum(
+        1
+        for marker in ("step 1", "step 2", "first,", "then,", "finally,", "check your work")
+        if marker in lowered
+    )
+    has_final = bool(_FINAL_ANSWER_RE.search(text))
+    has_check = "check your work" in lowered or "plug" in lowered
+    return has_final and (step_markers >= 2 or has_check or lowered.count("\n") >= 4)
+
+
+def _is_initial_solve_request(user_message: str, history: list[dict]) -> bool:
+    if any(entry.get("role") == "assistant" for entry in history[:-1]):
+        return False
+    if _EXPLICIT_ANSWER_RE.search(user_message):
+        return False
+    return bool(_SOLVE_REQUEST_RE.search(user_message))
+
+
+def _guided_fallback(user_message: str) -> str:
+    problem = " ".join(user_message.split()).strip()
+    if problem:
+        return (
+            f"Let's work through {problem} together. "
+            "What's the first step you think we should take to get the variable by itself?"
+        )
+    return "What's the first step you think we should take to get the variable by itself?"
+
+
+def _apply_tutor_guard(user_message: str, history: list[dict], text: str) -> str:
+    if _is_initial_solve_request(user_message, history) and _looks_like_full_solution(text):
+        return _guided_fallback(user_message)
+    return text
+
+
 def _student_context(db: Session, user_sub: str, topic_id: Optional[str], message: str) -> str:
     parts = []
 
@@ -587,6 +640,7 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
         in_fence = False
         fence_start: Optional[int] = None
         failed = False
+        buffer_initial = _is_initial_solve_request(req.message, history)
 
         async def stream_turn(turn_messages: list[dict]):
             nonlocal assistant_text, sent_upto, in_visual, in_fence, fence_start
@@ -594,7 +648,7 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
                 turn_messages, model=settings.LLM_MODEL_TUTOR
             ):
                 assistant_text += token
-                if in_visual:
+                if in_visual or buffer_initial:
                     continue
                 while True:
                     search_from = (fence_start + 3) if in_fence and fence_start is not None else sent_upto
@@ -664,13 +718,6 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
             clean_text = assistant_text
         else:
             clean_text, visual = _extract_visual(assistant_text)
-            if in_fence and not in_visual:
-                tail = assistant_text[sent_upto:]
-                if tail and not _looks_like_ascii_drawing(tail):
-                    yield f"data: {json.dumps({'token': tail})}\n\n"
-                sent_upto = len(assistant_text)
-            if not in_visual and sent_upto < len(assistant_text):
-                yield f"data: {json.dumps({'token': assistant_text[sent_upto:]})}\n\n"
             clean_text = _remove_fenced_blocks(clean_text, strip_all=False)
             if (
                 visual is None
@@ -680,7 +727,26 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
                 visual = await _second_pass_visual(req.message, clean_text)
             if visual is not None:
                 clean_text = _remove_fenced_blocks(clean_text, strip_all=True)
-                yield f"data: {json.dumps({'visual': visual})}\n\n"
+
+            if buffer_initial:
+                guarded = _apply_tutor_guard(req.message, history, clean_text)
+                if guarded != clean_text:
+                    clean_text = guarded
+                    visual = None
+                if clean_text:
+                    yield f"data: {json.dumps({'token': clean_text})}\n\n"
+                if visual is not None:
+                    yield f"data: {json.dumps({'visual': visual})}\n\n"
+            else:
+                if in_fence and not in_visual:
+                    tail = assistant_text[sent_upto:]
+                    if tail and not _looks_like_ascii_drawing(tail):
+                        yield f"data: {json.dumps({'token': tail})}\n\n"
+                    sent_upto = len(assistant_text)
+                if not in_visual and sent_upto < len(assistant_text):
+                    yield f"data: {json.dumps({'token': assistant_text[sent_upto:]})}\n\n"
+                if visual is not None:
+                    yield f"data: {json.dumps({'visual': visual})}\n\n"
 
         if assistant_text:
             stored: dict = {"role": "assistant", "content": clean_text}

@@ -1,6 +1,20 @@
-# opengradeloop
+# OpenGradeLoop
 
 AI-powered math tutoring for K-12 students. Submit work for rubric-grounded grading, track per-topic mastery with gap reports, take adaptive practice assessments, and learn with a Socratic tutor.
+
+**Live demo:** https://frontend-rose-seven-61.vercel.app
+
+> Demo snapshot/GIF: add a 30–60s walkthrough GIF at `docs/demo.gif` and embed it here for quick recruiter scanning.
+> <!-- ![OpenGradeLoop demo](docs/demo.gif) -->
+
+## My role / What I built
+
+Solo full-stack/AI build (end-to-end):
+- Built the Next.js/TypeScript frontend (Clerk auth, student flows for submissions, mastery, practice, and tutoring).
+- Built the FastAPI backend with SQLAlchemy/Alembic models and REST APIs for grading, mastery tracking, gap reports, and adaptive practice.
+- Integrated Gemini-powered LLM workflows for Socratic tutoring and rubric/vision-based submission grading.
+- Implemented Postgres + pgvector retrieval foundations and async processing with Celery/Redis.
+- Containerized the stack with Docker and documented local/production setup.
 
 ## Features
 
@@ -76,3 +90,4 @@ Full local stack reads `infra/.env`. Relevant names include `DATABASE_URL`, `RED
 ### Clerk key mapping
 
 Use the same Clerk application keys in the appropriate server-side env stores: `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` for `@clerk/nextjs`, `CLERK_PUBLISHABLE_KEY` for backend code that reads it, `CLERK_SECRET_KEY` for server auth, and `CLERK_JWKS_URL` for backend JWT verification. `CLERK_ISSUER` and `CLERK_AUDIENCE` are optional backend JWT checks unless enforcement is required.
+
