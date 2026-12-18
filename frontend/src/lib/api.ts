@@ -35,7 +35,19 @@ export async function getAuthHeaders(): Promise<Record<string, string>> {
     return {};
   }
   try {
-    const token = await getClerkToken();
+    let token: string | null | undefined;
+    if (typeof window !== "undefined") {
+      const clerk = (window as unknown as {
+        Clerk?: { session?: { getToken: () => Promise<string | null> } };
+      }).Clerk;
+      if (clerk?.session) {
+        token = await clerk.session.getToken();
+      } else {
+        token = await getClerkToken();
+      }
+    } else {
+      token = await getClerkToken();
+    }
     return token ? { Authorization: `Bearer ${token}` } : {};
   } catch {
     return {};
