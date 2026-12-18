@@ -25,6 +25,8 @@ export default function proxy(...args: Parameters<typeof withClerk>) {
 
 export const config = {
   matcher: [
+    // Clerk proxy routes (required when Clerk uses a proxied frontend API).
+    "/__clerk(.*)",
     // Skip Next.js internals and static files.
     "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml|json|webmanifest)$).*)",
     // Always run for API routes.
