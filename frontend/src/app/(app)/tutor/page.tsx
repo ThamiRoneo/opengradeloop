@@ -398,7 +398,7 @@ export default function Tutor() {
       if (code === "not-allowed") {
         setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
       } else if (code === "service-not-allowed") {
-        setSpeechError("Speech recognition is blocked by this browser. Check site microphone/speech permissions and try again.");
+        setSpeechError("Speech recognition service is not allowed in this browser. In Chrome/Edge, allow speech recognition for this site; in Brave or privacy browsers, voice input may be unavailable.");
       } else if (code === "no-speech") {
         setSpeechError("No speech was detected. Try again.");
       } else if (code === "audio-capture") {
