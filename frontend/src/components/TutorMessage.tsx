@@ -493,8 +493,8 @@ function renderMathNode(segment: { content: string; display: boolean }, key: str
   );
 }
 
-function hasUnmatchedBold(text: string): boolean {
-  const count = (text.match(/\*\*/g) || []).length;
+function hasUnmatchedMarker(text: string, marker: "**" | "__"): boolean {
+  const count = text.split(marker).length - 1;
   return count % 2 === 1;
 }
 
@@ -509,25 +509,33 @@ export default function TutorMessage({ content }: { content: string }) {
       continue;
     }
 
+    const marker = hasUnmatchedMarker(segment.content, "**")
+      ? "**"
+      : hasUnmatchedMarker(segment.content, "__")
+        ? "__"
+        : null;
+
     // Handle **text $math$ text** split across segments.
-    if (hasUnmatchedBold(segment.content) && segment.content.includes("**")) {
-      const openIdx = segment.content.lastIndexOf("**");
+    if (marker) {
+      const openIdx = segment.content.lastIndexOf(marker);
       const before = segment.content.slice(0, openIdx);
-      const afterOpen = segment.content.slice(openIdx + 2);
+      const afterOpen = segment.content.slice(openIdx + marker.length);
       let closeIdx = -1;
+      let closePos = -1;
       for (let j = i + 1; j < segments.length; j++) {
         const next = segments[j];
-        if (next.type === "text" && next.content.includes("**")) {
-          closeIdx = j;
-          break;
-        }
-        if (next.type === "text" && next.content.trim() !== "") {
-          break;
+        if (next.type === "text") {
+          const pos = next.content.indexOf(marker);
+          if (pos >= 0) {
+            closeIdx = j;
+            closePos = pos;
+            break;
+          }
         }
       }
+
       if (closeIdx >= 0) {
         const closeSeg = segments[closeIdx] as { type: "text"; content: string };
-        const closePos = closeSeg.content.indexOf("**");
         const innerNodes: ReactNode[] = [];
         if (afterOpen) innerNodes.push(...formatTextSegment(afterOpen));
         for (let j = i + 1; j < closeIdx; j++) {
@@ -536,7 +544,7 @@ export default function TutorMessage({ content }: { content: string }) {
           else innerNodes.push(renderMathNode(mid, `m-${j}`));
         }
         const beforeClose = closeSeg.content.slice(0, closePos);
-        const afterClose = closeSeg.content.slice(closePos + 2);
+        const afterClose = closeSeg.content.slice(closePos + marker.length);
         if (beforeClose) innerNodes.push(...formatTextSegment(beforeClose));
 
         if (before) nodes.push(<span key={`b-${i}`}>{formatTextSegment(before)}</span>);
@@ -546,7 +554,6 @@ export default function TutorMessage({ content }: { content: string }) {
           </strong>,
         );
         if (afterClose) {
-          // Re-process trailing text in case it has more emphasis.
           nodes.push(<span key={`a-${i}`}>{formatTextSegment(afterClose)}</span>);
         }
         i = closeIdx;
