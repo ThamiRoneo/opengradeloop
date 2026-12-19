@@ -172,6 +172,7 @@ export default function Tutor() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const userStoppedSpeechRef = useRef(false);
 
   useEffect(() => {
     msgRef.current = msg;
@@ -312,6 +313,7 @@ export default function Tutor() {
   }
 
   function stopListening(commitInterim = true) {
+    userStoppedSpeechRef.current = true;
     if (mediaRecorderRef.current) {
       void stopMediaRecording();
       return;
@@ -474,7 +476,7 @@ export default function Tutor() {
     }
 
     const recognition = new Ctor();
-    recognition.continuous = false;
+    recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
 
@@ -547,6 +549,7 @@ export default function Tutor() {
     };
 
     recognitionRef.current = recognition;
+    userStoppedSpeechRef.current = false;
     try {
       recognition.start();
       setListening(true);
