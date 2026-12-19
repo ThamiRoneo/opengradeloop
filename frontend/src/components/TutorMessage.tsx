@@ -442,8 +442,10 @@ function findEmphasis(text: string, from: number): EmphasisMatch | null {
     if (close < 0) continue;
     const rawInner = text.slice(i + marker.length, close);
     const inner = rawInner.trim();
-    if (!inner || inner.includes("\n")) continue;
-    if (!isBold && !/[A-Za-z]/.test(inner)) continue;
+    if (!inner) continue;
+    if (!isBold && (inner.includes("\n") || !/[A-Za-z]/.test(inner))) continue;
+    // Avoid spanning giant accidental bold blocks.
+    if (isBold && inner.length > 500) continue;
 
     return { start: i, end: close + marker.length, inner, kind: isBold ? "bold" : "italic" };
   }
@@ -480,10 +482,10 @@ function formatTextSegment(text: string): ReactNode[] {
   }
 
   // Fallback for model-formatted bold that the structured parser misses.
-  if (!found && /\*\*[^*\n]+\*\*/.test(text)) {
-    const parts = text.split(/(\*\*[^*\n]+\*\*)/g);
+  if (!found && /\*\*[\s\S]+?\*\*/.test(text)) {
+    const parts = text.split(/(\*\*[\s\S]+?\*\*)/g);
     return parts.map((part, i) => {
-      const m = part.match(/^\*\*([^*\n]+)\*\*$/);
+      const m = part.match(/^\*\*([\s\S]+?)\*\*$/);
       if (m) {
         return (
           <strong key={i} className="font-semibold text-ink">
@@ -497,6 +499,34 @@ function formatTextSegment(text: string): ReactNode[] {
 
   return nodes;
 }
+
+function isTableSeparator(line: string): boolean {
+  return /^\|?[\s:-]+\|[\s|:-]*$/.test(line.trim());
+}
+
+function isTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.includes("|") && !/^\s*$/.test(trimmed);
+}
+
+function parseTable(lines: string[]): { headers: string[]; rows: string[][] } | null {
+  if (lines.length < 2) return null;
+  const headerLine = lines[0];
+  const sepLine = lines[1];
+  if (!isTableRow(headerLine) || !isTableSeparator(sepLine)) return null;
+  const splitRow = (line: string) =>
+    line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+  const headers = splitRow(headerLine);
+  const rows = lines.slice(2).filter(isTableRow).map(splitRow);
+  if (headers.length === 0) return null;
+  return { headers, rows };
+}
+
 
 function renderMathNode(segment: { content: string; display: boolean }, key: string | number): ReactNode {
   const html = renderMath(segment.content, segment.display);
@@ -517,14 +547,14 @@ function hasUnmatchedMarker(text: string, marker: "**" | "__"): boolean {
   return count % 2 === 1;
 }
 
-export default function TutorMessage({ content }: { content: string }) {
+function renderInlineContent(content: string, keyPrefix: string): ReactNode[] {
   const segments = parseSegments(content);
   const nodes: ReactNode[] = [];
 
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i];
     if (segment.type === "math") {
-      nodes.push(renderMathNode(segment, i));
+      nodes.push(renderMathNode(segment, `${keyPrefix}-m-${i}`));
       continue;
     }
 
@@ -560,28 +590,90 @@ export default function TutorMessage({ content }: { content: string }) {
         for (let j = i + 1; j < closeIdx; j++) {
           const mid = segments[j];
           if (mid.type === "text") innerNodes.push(...formatTextSegment(mid.content));
-          else innerNodes.push(renderMathNode(mid, `m-${j}`));
+          else innerNodes.push(renderMathNode(mid, `${keyPrefix}-mm-${j}`));
         }
         const beforeClose = closeSeg.content.slice(0, closePos);
         const afterClose = closeSeg.content.slice(closePos + marker.length);
         if (beforeClose) innerNodes.push(...formatTextSegment(beforeClose));
 
-        if (before) nodes.push(<span key={`b-${i}`}>{formatTextSegment(before)}</span>);
+        if (before) nodes.push(<span key={`${keyPrefix}-b-${i}`}>{formatTextSegment(before)}</span>);
         nodes.push(
-          <strong key={`em-${i}`} className="font-semibold text-ink">
+          <strong key={`${keyPrefix}-em-${i}`} className="font-semibold text-ink">
             {innerNodes}
           </strong>,
         );
         if (afterClose) {
-          nodes.push(<span key={`a-${i}`}>{formatTextSegment(afterClose)}</span>);
+          nodes.push(<span key={`${keyPrefix}-a-${i}`}>{formatTextSegment(afterClose)}</span>);
         }
         i = closeIdx;
         continue;
       }
     }
 
-    nodes.push(<span key={i}>{formatTextSegment(segment.content)}</span>);
+    nodes.push(<span key={`${keyPrefix}-t-${i}`}>{formatTextSegment(segment.content)}</span>);
   }
 
-  return <>{nodes}</>;
+  return nodes;
+}
+
+export default function TutorMessage({ content }: { content: string }) {
+  const lines = content.split("\n");
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+  let textBuffer: string[] = [];
+
+  const flushText = () => {
+    if (textBuffer.length === 0) return;
+    const chunk = textBuffer.join("\n");
+    blocks.push(<span key={`txt-${key++}`}>{renderInlineContent(chunk, `p-${key}`)}</span>);
+    textBuffer = [];
+  };
+
+  while (i < lines.length) {
+    if (isTableRow(lines[i]) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const tableLines = [lines[i], lines[i + 1]];
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i]) && !isTableSeparator(lines[i])) {
+        tableLines.push(lines[i]);
+        i++;
+      }
+      const table = parseTable(tableLines);
+      if (table) {
+        flushText();
+        blocks.push(
+          <div key={`tbl-${key++}`} className="my-2 overflow-x-auto">
+            <table className="min-w-full border-collapse text-[13px]">
+              <thead>
+                <tr>
+                  {table.headers.map((h, idx) => (
+                    <th key={idx} className="border border-line bg-raised px-2 py-1 text-left font-medium text-ink">
+                      {renderInlineContent(h, `th-${key}-${idx}`)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {table.rows.map((row, rIdx) => (
+                  <tr key={rIdx}>
+                    {table.headers.map((_, cIdx) => (
+                      <td key={cIdx} className="border border-line px-2 py-1 align-top text-muted">
+                        {renderInlineContent(row[cIdx] ?? "", `td-${key}-${rIdx}-${cIdx}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+        continue;
+      }
+    }
+    textBuffer.push(lines[i]);
+    i++;
+  }
+
+  flushText();
+  return <>{blocks}</>;
 }
