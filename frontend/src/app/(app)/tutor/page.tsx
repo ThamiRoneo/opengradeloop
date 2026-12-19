@@ -138,9 +138,16 @@ function TutorReplyStatus({ label }: { label: string }) {
 }
 
 export default function Tutor() {
-  const [messages, setMessages] = useState<
-    { role: "user" | "assistant"; content: string; image?: string; visual?: VisualSpec }[]
-  >([]);
+  type ChatMessage = {
+    role: "user" | "assistant";
+    content: string;
+    image?: string;
+    visual?: VisualSpec;
+    error?: boolean;
+    retryText?: string;
+    retryImageKey?: string;
+  };
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [msg, setMsg] = useState("");
   const [pendingImage, setPendingImage] = useState<{
     key: string;
@@ -592,6 +599,16 @@ export default function Tutor() {
     void startListening();
   }
 
+  async function retrySend(index: number) {
+    const failed = messages[index];
+    if (!failed || failed.role !== "assistant" || !failed.error) return;
+    const text = failed.retryText ?? "";
+    const imageKey = failed.retryImageKey;
+    // Remove failed assistant message and resend.
+    setMessages((p) => p.filter((_, i) => i !== index));
+    await sendInternal(text, imageKey);
+  }
+
   async function send(text?: string) {
     const content = (text ?? msg).trim();
     if ((!content && !pendingImage) || loading || !historyLoaded || uploadingImage || listening) return;
@@ -613,6 +630,11 @@ export default function Tutor() {
     setPendingImage(null);
     setAttachError("");
     setSpeechError("");
+    await sendInternal(content, imageKey, imagePreview);
+  }
+
+  async function sendInternal(content: string, imageKey?: string, _imagePreview?: string) {
+    if (loading || !historyLoaded || uploadingImage || listening) return;
     setLoading(true);
     setStreaming(true);
     setMessages((p) => [...p, { role: "assistant", content: "" }]);
@@ -730,6 +752,9 @@ export default function Tutor() {
           next[next.length - 1] = {
             ...last,
             content: message === "Tutor request failed" ? "Something went wrong. Try again in a moment." : message,
+            error: true,
+            retryText: content,
+            retryImageKey: imageKey,
           };
         }
         return next;
@@ -843,6 +868,18 @@ export default function Tutor() {
                         <TutorReplyStatus label="Thinking" />
                       )}
                       {m.visual ? <TutorVisual spec={m.visual} /> : null}
+                      {m.error ? (
+                        <div className="mt-2 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => void retrySend(i)}
+                            disabled={loading}
+                            className="text-[13px] font-medium text-ink underline-offset-2 hover:underline disabled:opacity-50"
+                          >
+                            Retry
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   )}
                 </div>
