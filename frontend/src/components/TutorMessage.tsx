@@ -618,28 +618,42 @@ function renderInlineContent(content: string, keyPrefix: string): ReactNode[] {
 
       if (closeIdx >= 0) {
         const closeSeg = segments[closeIdx] as { type: "text"; content: string };
-        const innerNodes: ReactNode[] = [];
-        if (afterOpen) innerNodes.push(...formatTextSegment(afterOpen));
+        const innerTextParts = [afterOpen];
         for (let j = i + 1; j < closeIdx; j++) {
           const mid = segments[j];
-          if (mid.type === "text") innerNodes.push(...formatTextSegment(mid.content));
-          else innerNodes.push(renderMathNode(mid, `${keyPrefix}-mm-${j}`));
+          innerTextParts.push(mid.type === "text" ? mid.content : mid.content);
         }
-        const beforeClose = closeSeg.content.slice(0, closePos);
-        const afterClose = closeSeg.content.slice(closePos + marker.length);
-        if (beforeClose) innerNodes.push(...formatTextSegment(beforeClose));
+        innerTextParts.push(closeSeg.content.slice(0, closePos));
+        const innerText = innerTextParts.join("");
+        const suspiciousBold =
+          marker.length === 2 &&
+          (innerText.length > 500 ||
+            (/(?:\n\s*\d+\.|(?:^|\s)\d+\.\s)/.test(innerText) && innerText.length > 80));
 
-        if (before) nodes.push(<span key={`${keyPrefix}-b-${i}`}>{formatTextSegment(before)}</span>);
-        nodes.push(
-          <strong key={`${keyPrefix}-em-${i}`} className="font-semibold text-ink">
-            {innerNodes}
-          </strong>,
-        );
-        if (afterClose) {
-          nodes.push(<span key={`${keyPrefix}-a-${i}`}>{formatTextSegment(afterClose)}</span>);
+        if (!suspiciousBold) {
+          const innerNodes: ReactNode[] = [];
+          if (afterOpen) innerNodes.push(...formatTextSegment(afterOpen));
+          for (let j = i + 1; j < closeIdx; j++) {
+            const mid = segments[j];
+            if (mid.type === "text") innerNodes.push(...formatTextSegment(mid.content));
+            else innerNodes.push(renderMathNode(mid, `${keyPrefix}-mm-${j}`));
+          }
+          const beforeClose = closeSeg.content.slice(0, closePos);
+          const afterClose = closeSeg.content.slice(closePos + marker.length);
+          if (beforeClose) innerNodes.push(...formatTextSegment(beforeClose));
+
+          if (before) nodes.push(<span key={`${keyPrefix}-b-${i}`}>{formatTextSegment(before)}</span>);
+          nodes.push(
+            <strong key={`${keyPrefix}-em-${i}`} className="font-semibold text-ink">
+              {innerNodes}
+            </strong>,
+          );
+          if (afterClose) {
+            nodes.push(<span key={`${keyPrefix}-a-${i}`}>{formatTextSegment(afterClose)}</span>);
+          }
+          i = closeIdx;
+          continue;
         }
-        i = closeIdx;
-        continue;
       }
     }
 
