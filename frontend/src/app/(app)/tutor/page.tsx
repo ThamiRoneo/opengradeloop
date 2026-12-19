@@ -358,8 +358,8 @@ export default function Tutor() {
     if (!response.ok) {
       let detail = '';
       try {
-        const data = (await response.clone().json()) as { detail?: string; message?: string };
-        detail = data?.detail || data?.message || '';
+        const data = (await response.clone().json()) as { detail?: string; message?: string; error?: { message?: string } };
+        detail = data?.error?.message || data?.detail || data?.message || '';
       } catch {}
       throw new Error(detail || `Transcription failed (${response.status})`);
     }
