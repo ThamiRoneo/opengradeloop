@@ -542,6 +542,15 @@ export default function Tutor() {
 
     recognition.onend = () => {
       if (recognitionRef.current === recognition) {
+        if (!userStoppedSpeechRef.current) {
+          // Some browsers end continuous recognition after silence; restart.
+          try {
+            recognition.start();
+            return;
+          } catch {
+            // fall through to cleanup
+          }
+        }
         recognitionRef.current = null;
         commitInterimTranscript();
         setListening(false);
