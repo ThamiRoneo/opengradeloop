@@ -779,9 +779,8 @@ async def transcribe_audio(
     if content_type not in allowed:
         # Some browsers report odd types; allow common audio/*.
         if not content_type.startswith("audio/"):
-            raise BadRequestError("Unsupported audio type")
+            raise BadRequestError(f"Unsupported audio type: {content_type or 'unknown'}")
 
-    filename = file.filename or "speech.webm"
     suffix = {
         "audio/mpeg": "mp3",
         "audio/wav": "wav",
@@ -798,6 +797,7 @@ async def transcribe_audio(
 
     headers = {"Authorization": f"Bearer {settings.OPENAI_API_KEY}"}
     base = settings.OPENAI_API_BASE.rstrip("/")
+    last_detail = None
 
     # Try OpenAI-compatible transcription endpoint first.
     try:
@@ -813,38 +813,49 @@ async def transcribe_audio(
                 text = payload.get("text") if isinstance(payload, dict) else None
                 if isinstance(text, str) and text.strip():
                     return TranscribeResp(text=text.strip())
+            else:
+                last_detail = f"transcriptions {resp.status_code}"
     except Exception:
-        pass
+        last_detail = last_detail or "transcriptions unavailable"
 
     # Fallback: ask multimodal chat model to transcribe.
     encoded = base64.b64encode(data).decode("ascii")
-    mime = content_type if content_type != "audio/x-m4a" else "audio/mp4"
-    messages = [
-        {
-            "role": "system",
-            "content": "Transcribe the student's spoken math question. Return only the transcript text.",
-        },
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "Transcribe this audio."},
-                {"type": "input_audio", "input_audio": {"data": encoded, "format": suffix}},
-            ],
-        },
-    ]
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
-            resp = await client.post(
-                f"{base}/chat/completions",
-                headers={**headers, "Content-Type": "application/json"},
-                json={"model": settings.LLM_MODEL_TUTOR, "messages": messages, "temperature": 0},
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            text = (((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-            if text:
-                return TranscribeResp(text=text)
-    except Exception:
-        pass
+    # Gemini/OpenAI compat can be picky about format names; try a few common ones.
+    format_candidates = []
+    for candidate in (suffix, "webm", "mp3", "wav", "ogg"):
+        if candidate not in format_candidates:
+            format_candidates.append(candidate)
 
-    raise BadRequestError("Could not transcribe audio. Please type your message instead.")
+    for fmt in format_candidates:
+        messages = [
+            {
+                "role": "system",
+                "content": "Transcribe the student's spoken math question. Return only the transcript text.",
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Transcribe this audio."},
+                    {"type": "input_audio", "input_audio": {"data": encoded, "format": fmt}},
+                ],
+            },
+        ]
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+                resp = await client.post(
+                    f"{base}/chat/completions",
+                    headers={**headers, "Content-Type": "application/json"},
+                    json={"model": settings.LLM_MODEL_TUTOR, "messages": messages, "temperature": 0},
+                )
+                if resp.status_code >= 400:
+                    last_detail = f"chat {resp.status_code}"
+                    continue
+                payload = resp.json()
+                text = (((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                if text:
+                    return TranscribeResp(text=text)
+        except Exception:
+            last_detail = last_detail or "chat transcription failed"
+            continue
+
+    raise BadRequestError(f"Could not transcribe audio ({last_detail or 'unknown error'}). Please type your message instead.")
