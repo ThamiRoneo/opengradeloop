@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import api, { apiErrorMessage } from "@/lib/api";
+import TutorMessage from "@/components/TutorMessage";
 import { Notice, PageHead, PanelHead, Pill, btn } from "@/components/ui";
 import { pctValue, titleCase } from "@/lib/format";
 
@@ -363,9 +364,9 @@ export default function Assess() {
                       <div className="text-[13px] font-medium text-faint">
                         Question {idx + 1}
                       </div>
-                      <p className="mt-1 text-[15px] font-medium leading-6 text-ink">
-                        {item.question_text}
-                      </p>
+                      <div className="mt-1 text-[15px] font-medium leading-6 text-ink">
+                        <TutorMessage content={item.question_text} />
+                      </div>
                     </div>
                     <span className="num shrink-0 text-[13px] text-faint">
                       {idx + 1}/{items.length}
@@ -414,7 +415,9 @@ export default function Assess() {
                           >
                             {String.fromCharCode(65 + i)}
                           </span>
-                          <span className="flex-1 text-ink">{choice}</span>
+                          <span className="flex-1 text-ink">
+                            <TutorMessage content={choice} />
+                          </span>
                           {isCorrectAnswer ? (
                             <Pill tone="positive">Correct</Pill>
                           ) : null}
@@ -424,10 +427,16 @@ export default function Assess() {
                     })}
                   </div>
                   {submitted && itemResult && !itemResult.correct ? (
-                    <p className="mt-2.5 border-t border-rule pt-2 text-[13px] leading-5 text-muted">
-                      Correct answer: {itemResult.correct_answer}
-                      {itemResult.explanation ? ` — ${itemResult.explanation}` : ""}
-                    </p>
+                    <div className="mt-2.5 border-t border-rule pt-2 text-[13px] leading-5 text-muted">
+                      <span>Correct answer: </span>
+                      <TutorMessage content={itemResult.correct_answer} />
+                      {itemResult.explanation ? (
+                        <>
+                          <span> — </span>
+                          <TutorMessage content={itemResult.explanation} />
+                        </>
+                      ) : null}
+                    </div>
                   ) : null}
                 </section>
               );
