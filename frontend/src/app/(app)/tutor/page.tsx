@@ -164,6 +164,7 @@ export default function Tutor() {
   const restoreFocusRef = useRef(false);
   const msgRef = useRef("");
   const endRef = useRef<HTMLDivElement>(null);
+  const interimRef = useRef("");
 
   useEffect(() => {
     msgRef.current = msg;
@@ -292,21 +293,42 @@ export default function Tutor() {
     }
   }
 
-  function stopListening() {
+  function commitInterimTranscript() {
+    const cleaned = interimRef.current.trim();
+    interimRef.current = "";
+    setInterimTranscript("");
+    if (!cleaned) return;
+    setMsg((prev) => {
+      const base = prev.trimEnd();
+      return base ? `${base} ${cleaned}` : cleaned;
+    });
+  }
+
+  function stopListening(commitInterim = true) {
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
     if (recognition) {
-      recognition.onresult = null;
-      recognition.onerror = null;
-      recognition.onend = null;
+      recognition.onend = () => {
+        if (commitInterim) commitInterimTranscript();
+        setListening(false);
+        setInterimTranscript("");
+      };
+      recognition.onerror = () => {
+        if (commitInterim) commitInterimTranscript();
+        setListening(false);
+        setInterimTranscript("");
+      };
       try {
         recognition.stop();
       } catch {
-        // Ignore stop errors from browsers that already ended recognition.
+        if (commitInterim) commitInterimTranscript();
+        setListening(false);
+        setInterimTranscript("");
       }
+    } else {
+      if (commitInterim) commitInterimTranscript();
+      setListening(false);
     }
-    setListening(false);
-    setInterimTranscript("");
   }
 
   function startListening() {
@@ -319,6 +341,7 @@ export default function Tutor() {
 
     setSpeechError("");
     setInterimTranscript("");
+    interimRef.current = "";
 
     const recognition = new Ctor();
     recognition.continuous = true;
@@ -337,13 +360,16 @@ export default function Tutor() {
       if (finalChunk) {
         const cleaned = finalChunk.trim();
         if (cleaned) {
+          interimRef.current = "";
           setMsg((prev) => {
             const base = prev.trimEnd();
             return base ? `${base} ${cleaned}` : cleaned;
           });
         }
       }
-      setInterimTranscript(interimChunk.trim());
+      const trimmedInterim = interimChunk.trim();
+      interimRef.current = finalChunk.trim() ? "" : trimmedInterim;
+      setInterimTranscript(finalChunk.trim() ? "" : trimmedInterim);
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
@@ -354,12 +380,15 @@ export default function Tutor() {
         setSpeechError("No speech was detected. Try again.");
       } else if (code === "audio-capture") {
         setSpeechError("No microphone was found. Check your microphone and try again.");
+      } else if (code === "network") {
+        setSpeechError("Voice input needs an internet connection. Check your connection and try again.");
       } else if (code === "aborted") {
         setSpeechError("");
       } else {
-        setSpeechError("Voice input could not hear that. Try again.");
+        setSpeechError(`Voice input error (${code || "unknown"}). Try again.`);
       }
       recognitionRef.current = null;
+      interimRef.current = "";
       setListening(false);
       setInterimTranscript("");
     };
@@ -367,8 +396,8 @@ export default function Tutor() {
     recognition.onend = () => {
       if (recognitionRef.current === recognition) {
         recognitionRef.current = null;
+        commitInterimTranscript();
         setListening(false);
-        setInterimTranscript("");
       }
     };
 
@@ -419,11 +448,15 @@ export default function Tutor() {
     setMessages((p) => [...p, { role: "assistant", content: "" }]);
 
     try {
+      const authHeaders = await getAuthHeaders();
+      if (!("Authorization" in authHeaders)) {
+        throw new Error("You need to be signed in before using the tutor.");
+      }
       const response = await fetch(`${API_BASE}/tutor/chat`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(await getAuthHeaders()),
+          ...authHeaders,
         },
         body: JSON.stringify({
           message: content,
@@ -432,7 +465,18 @@ export default function Tutor() {
         }),
       });
       if (!response.ok || !response.body) {
-        throw new Error("Tutor request failed");
+        let detail = "";
+        try {
+          const data = (await response.clone().json()) as { detail?: string; message?: string; error?: { message?: string } };
+          detail =
+            data?.error?.message ||
+            data?.detail ||
+            data?.message ||
+            "";
+        } catch {
+          // ignore parse errors
+        }
+        throw new Error(detail || `Tutor request failed (${response.status})`);
       }
 
       const reader = response.body.getReader();
@@ -453,12 +497,19 @@ export default function Tutor() {
             .split("\n")
             .find((entry) => entry.startsWith("data: "));
           if (!line) continue;
-          const payload = JSON.parse(line.slice(6)) as {
+          const raw = line.slice(6).trim();
+          if (raw === "[DONE]") break;
+          let payload: {
             token?: string;
             visual?: unknown;
             error?: string;
             done?: boolean;
           };
+          try {
+            payload = JSON.parse(raw) as typeof payload;
+          } catch {
+            continue;
+          }
           if (payload.error) throw new Error(payload.error);
           if (payload.token) {
             sawAssistantText = true;
@@ -497,14 +548,18 @@ export default function Tutor() {
       if (!sawAssistantText && !sawVisual) {
         throw new Error("Tutor returned an empty response");
       }
-    } catch {
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Something went wrong. Try again in a moment.";
       setMessages((p) => {
         const next = [...p];
         const last = next[next.length - 1];
         if (last?.role === "assistant") {
           next[next.length - 1] = {
             ...last,
-            content: "Something went wrong. Try again in a moment.",
+            content: message === "Tutor request failed" ? "Something went wrong. Try again in a moment." : message,
           };
         }
         return next;
