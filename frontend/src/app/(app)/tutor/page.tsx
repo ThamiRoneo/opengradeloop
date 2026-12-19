@@ -332,7 +332,7 @@ export default function Tutor() {
     }
   }
 
-  function startListening() {
+  async function startListening() {
     if (loading || uploadingImage || listening) return;
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
@@ -344,6 +344,18 @@ export default function Tutor() {
     setInterimTranscript("");
     interimRef.current = "";
     finalSpeechRef.current = "";
+
+    // Request microphone permission explicitly so speech recognition doesn't fail
+    // with a generic not-allowed error when the browser permission is unsettled.
+    if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((track) => track.stop());
+      } catch {
+        setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
+        return;
+      }
+    }
 
     const recognition = new Ctor();
     recognition.continuous = false;
@@ -383,8 +395,10 @@ export default function Tutor() {
 
     recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
       const code = event.error;
-      if (code === "not-allowed" || code === "service-not-allowed") {
-        setSpeechError("Microphone access was blocked. Allow microphone access and try again.");
+      if (code === "not-allowed") {
+        setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
+      } else if (code === "service-not-allowed") {
+        setSpeechError("Speech recognition is blocked by this browser. Check site microphone/speech permissions and try again.");
       } else if (code === "no-speech") {
         setSpeechError("No speech was detected. Try again.");
       } else if (code === "audio-capture") {
@@ -428,7 +442,7 @@ export default function Tutor() {
       requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
       return;
     }
-    startListening();
+    void startListening();
   }
 
   async function send(text?: string) {
