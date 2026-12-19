@@ -165,6 +165,7 @@ export default function Tutor() {
   const msgRef = useRef("");
   const endRef = useRef<HTMLDivElement>(null);
   const interimRef = useRef("");
+  const finalSpeechRef = useRef("");
 
   useEffect(() => {
     msgRef.current = msg;
@@ -342,34 +343,42 @@ export default function Tutor() {
     setSpeechError("");
     setInterimTranscript("");
     interimRef.current = "";
+    finalSpeechRef.current = "";
 
     const recognition = new Ctor();
-    recognition.continuous = true;
+    recognition.continuous = false;
     recognition.interimResults = true;
     recognition.lang = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
 
     recognition.onresult = (event: SpeechRecognitionEventLike) => {
-      let finalChunk = "";
-      let interimChunk = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      let finalText = "";
+      let interimText = "";
+      for (let i = 0; i < event.results.length; i++) {
         const result = event.results[i];
         const transcript = result?.[0]?.transcript ?? "";
-        if (result?.isFinal) finalChunk += transcript;
-        else interimChunk += transcript;
+        if (result?.isFinal) finalText += transcript;
+        else interimText += transcript;
       }
-      if (finalChunk) {
-        const cleaned = finalChunk.trim();
-        if (cleaned) {
-          interimRef.current = "";
-          setMsg((prev) => {
-            const base = prev.trimEnd();
-            return base ? `${base} ${cleaned}` : cleaned;
-          });
-        }
+      const cleanedFinal = finalText.trim();
+      if (cleanedFinal && cleanedFinal !== finalSpeechRef.current) {
+        const previous = finalSpeechRef.current;
+        finalSpeechRef.current = cleanedFinal;
+        interimRef.current = "";
+        setInterimTranscript("");
+        setMsg((prev) => {
+          const base = prev.trimEnd();
+          if (previous && base.endsWith(previous)) {
+            const trimmedBase = base.slice(0, base.length - previous.length).trimEnd();
+            return trimmedBase ? `${trimmedBase} ${cleanedFinal}` : cleanedFinal;
+          }
+          if (base.endsWith(cleanedFinal)) return prev;
+          return base ? `${base} ${cleanedFinal}` : cleanedFinal;
+        });
+        return;
       }
-      const trimmedInterim = interimChunk.trim();
-      interimRef.current = finalChunk.trim() ? "" : trimmedInterim;
-      setInterimTranscript(finalChunk.trim() ? "" : trimmedInterim);
+      const cleanedInterim = interimText.trim();
+      interimRef.current = cleanedInterim;
+      setInterimTranscript(cleanedInterim);
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
