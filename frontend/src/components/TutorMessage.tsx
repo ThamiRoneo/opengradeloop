@@ -663,6 +663,22 @@ function renderInlineContent(content: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
+function isBulletLine(line: string): boolean {
+  return /^\s*[*-]\s+/.test(line);
+}
+
+function isNumberedLine(line: string): boolean {
+  return /^\s*\d+\.\s+/.test(line);
+}
+
+function cleanBulletText(line: string): string {
+  return line.replace(/^\s*[*-]\s+/, "");
+}
+
+function cleanNumberedText(line: string): string {
+  return line.replace(/^\s*\d+\.\s+/, "");
+}
+
 export default function TutorMessage({ content }: { content: string }) {
   const lines = content.split("\n");
   const blocks: ReactNode[] = [];
@@ -672,14 +688,24 @@ export default function TutorMessage({ content }: { content: string }) {
 
   const flushText = () => {
     if (textBuffer.length === 0) return;
-    const chunk = textBuffer.join("\n");
-    blocks.push(<span key={`txt-${key++}`}>{renderInlineContent(chunk, `p-${key}`)}</span>);
+    const chunk = textBuffer.join("\n").trimEnd();
+    if (!chunk.trim()) {
+      textBuffer = [];
+      return;
+    }
+    blocks.push(
+      <div key={`txt-${key++}`} className="whitespace-pre-wrap">
+        {renderInlineContent(chunk, `p-${key}`)}
+      </div>,
+    );
     textBuffer = [];
   };
 
   while (i < lines.length) {
-    if (isTableRow(lines[i]) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-      const tableLines = [lines[i], lines[i + 1]];
+    const line = lines[i];
+
+    if (isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const tableLines = [line, lines[i + 1]];
       i += 2;
       while (i < lines.length && isTableRow(lines[i]) && !isTableSeparator(lines[i])) {
         tableLines.push(lines[i]);
@@ -717,10 +743,45 @@ export default function TutorMessage({ content }: { content: string }) {
         continue;
       }
     }
-    textBuffer.push(lines[i]);
+
+    if (isBulletLine(line)) {
+      flushText();
+      const items: string[] = [];
+      while (i < lines.length && isBulletLine(lines[i])) {
+        items.push(cleanBulletText(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <ul key={`ul-${key++}`} className="my-1 list-disc space-y-1 pl-5">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineContent(item, `uli-${key}-${idx}`)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (isNumberedLine(line)) {
+      flushText();
+      const items: string[] = [];
+      while (i < lines.length && isNumberedLine(lines[i])) {
+        items.push(cleanNumberedText(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <ol key={`ol-${key++}`} className="my-1 list-decimal space-y-1 pl-5">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineContent(item, `oli-${key}-${idx}`)}</li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    textBuffer.push(line);
     i++;
   }
 
   flushText();
-  return <>{blocks}</>;
+  return <div className="space-y-2">{blocks}</div>;
 }
