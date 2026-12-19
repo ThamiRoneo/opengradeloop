@@ -478,6 +478,23 @@ function normalizeTextSpacing(text: string): string {
     .replace(/\)(?=\()/g, ") ");
 }
 
+function stripTutorMetaLines(content: string): string {
+  return content
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return true;
+      const lower = trimmed.toLowerCase();
+      if (lower.includes("text-based assistant") && lower.includes("can't draw")) return false;
+      if (lower.includes("ascii sketch")) return false;
+      if (lower.includes("can't draw an image directly")) return false;
+      return true;
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** Render **bold** / *italic* in plain-text segments as real emphasis. */
 function formatTextSegment(text: string): ReactNode[] {
   text = normalizeTextSpacing(text);
@@ -680,7 +697,8 @@ function cleanNumberedText(line: string): string {
 }
 
 export default function TutorMessage({ content }: { content: string }) {
-  const lines = content.split("\n");
+  const cleaned = stripTutorMetaLines(content);
+  const lines = cleaned.split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
