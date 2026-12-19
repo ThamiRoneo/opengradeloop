@@ -427,10 +427,18 @@ function findEmphasis(text: string, from: number): EmphasisMatch | null {
     const prev = i > 0 ? text[i - 1] : "";
     const next = text[i + marker.length] ?? "";
     if (!next) continue;
+    let spaceSeparated = false;
     if (!isBold) {
       // Single markers only open at a word boundary, so multiplication
       // such as "2 * 3" and snake_case words stay literal.
-      if (/\s/.test(next)) continue;
+      if (/\s/.test(next)) {
+        // Allow model-style `* (1, 0) *` coordinate emphasis, but not list markers.
+        const nextNonSpace = text.slice(i + marker.length).trimStart()[0] ?? "";
+        const looksLikeMathEmphasis = /[($0-9\-−]/.test(nextNonSpace);
+        const atLineStart = i === 0 || text[i - 1] === "\n";
+        if (!looksLikeMathEmphasis || atLineStart) continue;
+        spaceSeparated = true;
+      }
       if (prev && !/[\s(\[{"']/.test(prev)) continue;
       if (marker === "_" && prev && /[\w]/.test(prev)) continue;
     } else {
@@ -443,11 +451,21 @@ function findEmphasis(text: string, from: number): EmphasisMatch | null {
     const rawInner = text.slice(i + marker.length, close);
     const inner = rawInner.trim();
     if (!inner) continue;
-    if (!isBold && (inner.includes("\n") || !/[A-Za-z]/.test(inner))) continue;
+    if (!isBold) {
+      if (inner.includes("\n")) continue;
+      // Normal italic needs letters; allow math/coordinate emphasis like (1, 0).
+      if (!/[A-Za-z]/.test(inner) && !/[\d()=+\-−×÷]/.test(inner)) continue;
+      if (spaceSeparated && !/[\d()=+\-−×÷]/.test(inner)) continue;
+    }
     // Avoid spanning giant accidental bold blocks.
     if (isBold && inner.length > 500) continue;
 
-    return { start: i, end: close + marker.length, inner, kind: isBold ? "bold" : "italic" };
+    return {
+      start: i,
+      end: close + marker.length,
+      inner,
+      kind: isBold || spaceSeparated ? "bold" : "italic",
+    };
   }
   return null;
 }
