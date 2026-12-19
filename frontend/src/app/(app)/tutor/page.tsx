@@ -153,7 +153,10 @@ export default function Tutor() {
   const [streaming, setStreaming] = useState(false);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [topicId, setTopicId] = useState("");
-  const [speechSupported] = useState(() => getSpeechRecognitionCtor() !== null);
+  const [speechSupported] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return getSpeechRecognitionCtor() !== null || typeof MediaRecorder !== "undefined";
+  });
   const [listening, setListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState("");
   const [speechError, setSpeechError] = useState("");
@@ -166,6 +169,9 @@ export default function Tutor() {
   const endRef = useRef<HTMLDivElement>(null);
   const interimRef = useRef("");
   const finalSpeechRef = useRef("");
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaChunksRef = useRef<Blob[]>([]);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     msgRef.current = msg;
@@ -306,6 +312,10 @@ export default function Tutor() {
   }
 
   function stopListening(commitInterim = true) {
+    if (mediaRecorderRef.current) {
+      void stopMediaRecording();
+      return;
+    }
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
     if (recognition) {
@@ -332,11 +342,117 @@ export default function Tutor() {
     }
   }
 
+  async function transcribeBlob(blob: Blob) {
+    const form = new FormData();
+    const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('wav') ? 'wav' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+    form.append('file', blob, `speech.${ext}`);
+    const authHeaders = await getAuthHeaders();
+    if (!('Authorization' in authHeaders)) {
+      throw new Error('You need to be signed in before using voice input.');
+    }
+    const response = await fetch(`${API_BASE}/tutor/transcribe`, {
+      method: 'POST',
+      headers: { ...authHeaders },
+      body: form,
+    });
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const data = (await response.clone().json()) as { detail?: string; message?: string };
+        detail = data?.detail || data?.message || '';
+      } catch {}
+      throw new Error(detail || `Transcription failed (${response.status})`);
+    }
+    const data = (await response.json()) as { text?: string };
+    return (data.text || '').trim();
+  }
+
+  async function stopMediaRecording() {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) {
+      setListening(false);
+      return;
+    }
+    mediaRecorderRef.current = null;
+    await new Promise<void>((resolve) => {
+      recorder.onstop = async () => {
+        try {
+          const blob = new Blob(mediaChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+          mediaChunksRef.current = [];
+          if (blob.size > 0) {
+            setSpeechError('');
+            const text = await transcribeBlob(blob);
+            if (text) {
+              setMsg((prev) => {
+                const base = prev.trimEnd();
+                return base ? `${base} ${text}` : text;
+              });
+            } else {
+              setSpeechError('No speech was detected. Try again.');
+            }
+          }
+        } catch (err) {
+          setSpeechError(err instanceof Error ? err.message : 'Could not transcribe audio. Please type your message instead.');
+        } finally {
+          mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+          mediaStreamRef.current = null;
+          setListening(false);
+          setInterimTranscript('');
+          interimRef.current = '';
+        }
+        resolve();
+      };
+      try {
+        if (recorder.state !== 'inactive') recorder.stop();
+        else resolve();
+      } catch {
+        setListening(false);
+        resolve();
+      }
+    });
+  }
+
+  async function startMediaRecording() {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setSpeechError('Voice input is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaChunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) mediaChunksRef.current.push(e.data);
+      };
+      recorder.onerror = () => {
+        setSpeechError('Could not record audio. Try again.');
+        setListening(false);
+      };
+      recorder.onstart = () => {
+        setListening(true);
+        setSpeechError('');
+        setInterimTranscript('');
+      };
+      mediaStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      composerRef.current?.focus({ preventScroll: true });
+    } catch {
+      setSpeechError('Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.');
+      setListening(false);
+    }
+  }
+
   async function startListening() {
     if (loading || uploadingImage || listening) return;
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      setSpeechError("Voice input is not supported in this browser.");
+      await startMediaRecording();
       return;
     }
 
@@ -398,7 +514,13 @@ export default function Tutor() {
       if (code === "not-allowed") {
         setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
       } else if (code === "service-not-allowed") {
-        setSpeechError("Speech recognition service is not allowed in this browser. In Chrome/Edge, allow speech recognition for this site; in Brave or privacy browsers, voice input may be unavailable.");
+        // Fallback to server-side transcription when browser speech service is blocked.
+        recognitionRef.current = null;
+        interimRef.current = "";
+        setListening(false);
+        setInterimTranscript("");
+        void startMediaRecording();
+        return;
       } else if (code === "no-speech") {
         setSpeechError("No speech was detected. Try again.");
       } else if (code === "audio-capture") {
