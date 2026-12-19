@@ -354,10 +354,12 @@ export default function Tutor() {
         setSpeechError("No speech was detected. Try again.");
       } else if (code === "audio-capture") {
         setSpeechError("No microphone was found. Check your microphone and try again.");
+      } else if (code === "network") {
+        setSpeechError("Voice input needs an internet connection. Check your connection and try again.");
       } else if (code === "aborted") {
         setSpeechError("");
       } else {
-        setSpeechError("Voice input could not hear that. Try again.");
+        setSpeechError(`Voice input error (${code || "unknown"}). Try again.`);
       }
       recognitionRef.current = null;
       setListening(false);
@@ -419,11 +421,15 @@ export default function Tutor() {
     setMessages((p) => [...p, { role: "assistant", content: "" }]);
 
     try {
+      const authHeaders = await getAuthHeaders();
+      if (!("Authorization" in authHeaders)) {
+        throw new Error("You need to be signed in before using the tutor.");
+      }
       const response = await fetch(`${API_BASE}/tutor/chat`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(await getAuthHeaders()),
+          ...authHeaders,
         },
         body: JSON.stringify({
           message: content,
@@ -432,7 +438,18 @@ export default function Tutor() {
         }),
       });
       if (!response.ok || !response.body) {
-        throw new Error("Tutor request failed");
+        let detail = "";
+        try {
+          const data = (await response.clone().json()) as { detail?: string; message?: string; error?: { message?: string } };
+          detail =
+            data?.error?.message ||
+            data?.detail ||
+            data?.message ||
+            "";
+        } catch {
+          // ignore parse errors
+        }
+        throw new Error(detail || `Tutor request failed (${response.status})`);
       }
 
       const reader = response.body.getReader();
@@ -497,14 +514,18 @@ export default function Tutor() {
       if (!sawAssistantText && !sawVisual) {
         throw new Error("Tutor returned an empty response");
       }
-    } catch {
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Something went wrong. Try again in a moment.";
       setMessages((p) => {
         const next = [...p];
         const last = next[next.length - 1];
         if (last?.role === "assistant") {
           next[next.length - 1] = {
             ...last,
-            content: "Something went wrong. Try again in a moment.",
+            content: message === "Tutor request failed" ? "Something went wrong. Try again in a moment." : message,
           };
         }
         return next;
