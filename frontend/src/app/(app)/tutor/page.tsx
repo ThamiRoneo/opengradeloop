@@ -603,7 +603,7 @@ export default function Tutor() {
         sub="A place to think through a problem, not a place to collect an answer."
       />
 
-      <section className="mt-6 flex min-h-[calc(100dvh-11rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface">
+      <section className="mt-6 flex h-[calc(100dvh-11rem)] min-h-[32rem] flex-col overflow-hidden rounded-lg border border-line bg-surface">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule px-4 py-3">
           <div className="text-[13px] text-muted">Socratic mode, on by default</div>
           <label className="flex items-center gap-2 text-[13px] text-muted">
@@ -627,7 +627,7 @@ export default function Tutor() {
           </label>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
           <div className="mx-auto max-w-2xl space-y-4">
             {!hasStarted ? (
               <div className="pt-10">
