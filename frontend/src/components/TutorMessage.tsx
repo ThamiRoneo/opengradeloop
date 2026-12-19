@@ -455,9 +455,11 @@ function formatTextSegment(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let cursor = 0;
   let key = 0;
+  let found = false;
   while (cursor < text.length) {
     const match = findEmphasis(text, cursor);
     if (!match) break;
+    found = true;
     if (match.start > cursor) {
       nodes.push(<span key={key++}>{text.slice(cursor, match.start)}</span>);
     }
@@ -476,6 +478,23 @@ function formatTextSegment(text: string): ReactNode[] {
   if (cursor < text.length) {
     nodes.push(<span key={key++}>{text.slice(cursor)}</span>);
   }
+
+  // Fallback for model-formatted bold that the structured parser misses.
+  if (!found && /\*\*[^*\n]+\*\*/.test(text)) {
+    const parts = text.split(/(\*\*[^*\n]+\*\*)/g);
+    return parts.map((part, i) => {
+      const m = part.match(/^\*\*([^*\n]+)\*\*$/);
+      if (m) {
+        return (
+          <strong key={i} className="font-semibold text-ink">
+            {m[1].trim()}
+          </strong>
+        );
+      }
+      return <span key={i}>{part}</span>;
+    });
+  }
+
   return nodes;
 }
 
