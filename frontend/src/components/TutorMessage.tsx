@@ -459,6 +459,8 @@ function findEmphasis(text: string, from: number): EmphasisMatch | null {
     }
     // Avoid spanning giant accidental bold blocks.
     if (isBold && inner.length > 500) continue;
+    // Avoid accidental bold spans that swallow steps/list items.
+    if (isBold && /(?:\n\s*\d+\.|(?:^|\s)\d+\.\s)/.test(inner) && inner.length > 80) continue;
 
     return {
       start: i,
@@ -470,8 +472,15 @@ function findEmphasis(text: string, from: number): EmphasisMatch | null {
   return null;
 }
 
+function normalizeTextSpacing(text: string): string {
+  return text
+    .replace(/\)(?=(and|or|to|then|but|so)\b)/g, ") ")
+    .replace(/\)(?=\()/g, ") ");
+}
+
 /** Render **bold** / *italic* in plain-text segments as real emphasis. */
 function formatTextSegment(text: string): ReactNode[] {
+  text = normalizeTextSpacing(text);
   const nodes: ReactNode[] = [];
   let cursor = 0;
   let key = 0;
@@ -505,11 +514,17 @@ function formatTextSegment(text: string): ReactNode[] {
     return parts.map((part, i) => {
       const m = part.match(/^\*\*([\s\S]+?)\*\*$/);
       if (m) {
-        return (
-          <strong key={i} className="font-semibold text-ink">
-            {m[1].trim()}
-          </strong>
-        );
+        const inner = m[1].trim();
+        const suspicious =
+          inner.length > 500 ||
+          (/(?:\n\s*\d+\.|(?:^|\s)\d+\.\s)/.test(inner) && inner.length > 80);
+        if (!suspicious) {
+          return (
+            <strong key={i} className="font-semibold text-ink">
+              {inner}
+            </strong>
+          );
+        }
       }
       return <span key={i}>{part}</span>;
     });
