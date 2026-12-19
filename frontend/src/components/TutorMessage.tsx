@@ -282,6 +282,8 @@ function dedupeSegments(segments: Segment[]): Segment[] {
   return out;
 }
 
+
+
 function expandUndelimited(text: string): Segment[] {
   const tokens = [...text.matchAll(/\S+/g)].map((match) => ({
     token: match[0],
@@ -424,19 +426,23 @@ function findEmphasis(text: string, from: number): EmphasisMatch | null {
     const isBold = marker.length === 2;
     const prev = i > 0 ? text[i - 1] : "";
     const next = text[i + marker.length] ?? "";
-    if (!next || /\s/.test(next)) continue;
+    if (!next) continue;
     if (!isBold) {
       // Single markers only open at a word boundary, so multiplication
       // such as "2 * 3" and snake_case words stay literal.
+      if (/\s/.test(next)) continue;
       if (prev && !/[\s(\[{"']/.test(prev)) continue;
       if (marker === "_" && prev && /[\w]/.test(prev)) continue;
+    } else {
+      // Bold markers sometimes arrive as "** text **" from models.
+      if (!next.trim() && !text.slice(i + marker.length).trim()) continue;
     }
 
     const close = text.indexOf(marker, i + marker.length);
     if (close < 0) continue;
-    const inner = text.slice(i + marker.length, close);
+    const rawInner = text.slice(i + marker.length, close);
+    const inner = rawInner.trim();
     if (!inner || inner.includes("\n")) continue;
-    if (/\s/.test(inner[0]) || /\s/.test(inner[inner.length - 1])) continue;
     if (!isBold && !/[A-Za-z]/.test(inner)) continue;
 
     return { start: i, end: close + marker.length, inner, kind: isBold ? "bold" : "italic" };
@@ -473,29 +479,83 @@ function formatTextSegment(text: string): ReactNode[] {
   return nodes;
 }
 
+function renderMathNode(segment: { content: string; display: boolean }, key: string | number): ReactNode {
+  const html = renderMath(segment.content, segment.display);
+  if (!html) {
+    return <span key={key}>{formatTextSegment(deLatex(segment.content))}</span>;
+  }
+  return (
+    <span
+      key={key}
+      className={segment.display ? "my-1 block overflow-x-auto" : undefined}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+function hasUnmatchedBold(text: string): boolean {
+  const count = (text.match(/\*\*/g) || []).length;
+  return count % 2 === 1;
+}
+
 export default function TutorMessage({ content }: { content: string }) {
   const segments = parseSegments(content);
+  const nodes: ReactNode[] = [];
 
-  return (
-    <>
-      {segments.map((segment, index) => {
-        if (segment.type === "text") {
-          return <span key={index}>{formatTextSegment(segment.content)}</span>;
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i];
+    if (segment.type === "math") {
+      nodes.push(renderMathNode(segment, i));
+      continue;
+    }
+
+    // Handle **text $math$ text** split across segments.
+    if (hasUnmatchedBold(segment.content) && segment.content.includes("**")) {
+      const openIdx = segment.content.lastIndexOf("**");
+      const before = segment.content.slice(0, openIdx);
+      const afterOpen = segment.content.slice(openIdx + 2);
+      let closeIdx = -1;
+      for (let j = i + 1; j < segments.length; j++) {
+        const next = segments[j];
+        if (next.type === "text" && next.content.includes("**")) {
+          closeIdx = j;
+          break;
         }
-
-        const html = renderMath(segment.content, segment.display);
-        if (!html) {
-          return <span key={index}>{formatTextSegment(deLatex(segment.content))}</span>;
+        if (next.type === "text" && next.content.trim() !== "") {
+          break;
         }
+      }
+      if (closeIdx >= 0) {
+        const closeSeg = segments[closeIdx] as { type: "text"; content: string };
+        const closePos = closeSeg.content.indexOf("**");
+        const innerNodes: ReactNode[] = [];
+        if (afterOpen) innerNodes.push(...formatTextSegment(afterOpen));
+        for (let j = i + 1; j < closeIdx; j++) {
+          const mid = segments[j];
+          if (mid.type === "text") innerNodes.push(...formatTextSegment(mid.content));
+          else innerNodes.push(renderMathNode(mid, `m-${j}`));
+        }
+        const beforeClose = closeSeg.content.slice(0, closePos);
+        const afterClose = closeSeg.content.slice(closePos + 2);
+        if (beforeClose) innerNodes.push(...formatTextSegment(beforeClose));
 
-        return (
-          <span
-            key={index}
-            className={segment.display ? "my-1 block overflow-x-auto" : undefined}
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
+        if (before) nodes.push(<span key={`b-${i}`}>{formatTextSegment(before)}</span>);
+        nodes.push(
+          <strong key={`em-${i}`} className="font-semibold text-ink">
+            {innerNodes}
+          </strong>,
         );
-      })}
-    </>
-  );
+        if (afterClose) {
+          // Re-process trailing text in case it has more emphasis.
+          nodes.push(<span key={`a-${i}`}>{formatTextSegment(afterClose)}</span>);
+        }
+        i = closeIdx;
+        continue;
+      }
+    }
+
+    nodes.push(<span key={i}>{formatTextSegment(segment.content)}</span>);
+  }
+
+  return <>{nodes}</>;
 }
