@@ -497,12 +497,19 @@ export default function Tutor() {
             .split("\n")
             .find((entry) => entry.startsWith("data: "));
           if (!line) continue;
-          const payload = JSON.parse(line.slice(6)) as {
+          const raw = line.slice(6).trim();
+          if (raw === "[DONE]") break;
+          let payload: {
             token?: string;
             visual?: unknown;
             error?: string;
             done?: boolean;
           };
+          try {
+            payload = JSON.parse(raw) as typeof payload;
+          } catch {
+            continue;
+          }
           if (payload.error) throw new Error(payload.error);
           if (payload.token) {
             sawAssistantText = true;
