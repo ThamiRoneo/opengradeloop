@@ -4,7 +4,7 @@ import re
 from typing import Annotated, Literal, Optional, Union
 
 import json
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from sqlalchemy.orm import Session
@@ -756,3 +756,95 @@ async def chat(req: ChatReq, request: Request, db: Session = Depends(get_db), us
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+class TranscribeResp(BaseModel):
+    text: str
+
+
+@router.post("/transcribe", response_model=TranscribeResp)
+@rate_limit(max_requests=20, window_seconds=60)
+async def transcribe_audio(
+    request: Request,
+    file: UploadFile = File(...),
+    user=Depends(get_current_user),
+):
+    data = await file.read()
+    if not data:
+        raise BadRequestError("No audio received")
+    if len(data) > 8 * 1024 * 1024:
+        raise BadRequestError("Audio file is too large (8 MB max)")
+
+    content_type = (file.content_type or "audio/webm").split(";")[0].strip().lower()
+    allowed = {"audio/webm", "audio/mp4", "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4a-latm", "audio/x-m4a"}
+    if content_type not in allowed:
+        # Some browsers report odd types; allow common audio/*.
+        if not content_type.startswith("audio/"):
+            raise BadRequestError("Unsupported audio type")
+
+    filename = file.filename or "speech.webm"
+    suffix = {
+        "audio/mpeg": "mp3",
+        "audio/wav": "wav",
+        "audio/ogg": "ogg",
+        "audio/mp4": "mp4",
+        "audio/x-m4a": "m4a",
+        "audio/mp4a-latm": "m4a",
+    }.get(content_type, "webm")
+
+    import httpx
+
+    if not settings.OPENAI_API_KEY:
+        raise BadRequestError("Transcription is not configured on the server")
+
+    headers = {"Authorization": f"Bearer {settings.OPENAI_API_KEY}"}
+    base = settings.OPENAI_API_BASE.rstrip("/")
+
+    # Try OpenAI-compatible transcription endpoint first.
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            resp = await client.post(
+                f"{base}/audio/transcriptions",
+                headers=headers,
+                data={"model": settings.LLM_MODEL_TUTOR, "response_format": "json"},
+                files={"file": (f"speech.{suffix}", data, content_type)},
+            )
+            if resp.status_code < 400:
+                payload = resp.json()
+                text = payload.get("text") if isinstance(payload, dict) else None
+                if isinstance(text, str) and text.strip():
+                    return TranscribeResp(text=text.strip())
+    except Exception:
+        pass
+
+    # Fallback: ask multimodal chat model to transcribe.
+    encoded = base64.b64encode(data).decode("ascii")
+    mime = content_type if content_type != "audio/x-m4a" else "audio/mp4"
+    messages = [
+        {
+            "role": "system",
+            "content": "Transcribe the student's spoken math question. Return only the transcript text.",
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Transcribe this audio."},
+                {"type": "input_audio", "input_audio": {"data": encoded, "format": suffix}},
+            ],
+        },
+    ]
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+            resp = await client.post(
+                f"{base}/chat/completions",
+                headers={**headers, "Content-Type": "application/json"},
+                json={"model": settings.LLM_MODEL_TUTOR, "messages": messages, "temperature": 0},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            text = (((payload.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if text:
+                return TranscribeResp(text=text)
+    except Exception:
+        pass
+
+    raise BadRequestError("Could not transcribe audio. Please type your message instead.")
