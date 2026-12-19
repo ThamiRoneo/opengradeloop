@@ -198,7 +198,21 @@ function deLatex(tex: string): string {
   return result;
 }
 
+function hasMarkdownMarker(token: string): boolean {
+  return /^\*{1,2}|_{1,2}/.test(token) || /\*{1,2}$|_{1,2}$/.test(token);
+}
+
+function stripMarkdownEmphasis(token: string): string {
+  let out = token;
+  if (out.startsWith("**") || out.startsWith("__")) out = out.slice(2);
+  else if (out.startsWith("*") || out.startsWith("_")) out = out.slice(1);
+  if (out.endsWith("**") || out.endsWith("__")) out = out.slice(0, -2);
+  else if (out.endsWith("*") || out.endsWith("_")) out = out.slice(0, -1);
+  return out;
+}
+
 function hasUndelimitedTrigger(token: string): boolean {
+  if (hasMarkdownMarker(token)) return false;
   const core = token.replace(/[,.;:]+$/, "");
   return (
     LATEX_COMMAND_RE.test(token) ||
@@ -214,9 +228,10 @@ function hasUndelimitedTrigger(token: string): boolean {
 }
 
 function isMathToken(token: string): boolean {
+  if (hasMarkdownMarker(token)) return false;
   const core = token.replace(/[,.;:]+$/, "");
   if (!core) return false;
-  if (hasUndelimitedTrigger(core)) return true;
+  if (hasUndelimitedTrigger(token)) return true;
   if (/^[A-Za-z]$/.test(core)) return true;
   if (/\d/.test(core)) return true;
   if (/^[+\-*/=<>()[\]{},%._^|]+$/.test(core)) return true;
@@ -286,6 +301,16 @@ function expandUndelimited(text: string): Segment[] {
     while (startIdx > 0 && isMathToken(tokens[startIdx - 1].token)) startIdx--;
     let endIdx = i;
     while (endIdx + 1 < tokens.length && isMathToken(tokens[endIdx + 1].token)) endIdx++;
+
+    const prevToken = startIdx > 0 ? tokens[startIdx - 1].token : "";
+    const nextToken = endIdx + 1 < tokens.length ? tokens[endIdx + 1].token : "";
+    const wouldSplitEmphasis =
+      (hasMarkdownMarker(prevToken) && prevToken.match(/\*{1,2}$|_{1,2}$/)) ||
+      (hasMarkdownMarker(nextToken) && nextToken.match(/^\*{1,2}|^_{1,2}/));
+    if (wouldSplitEmphasis) {
+      i++;
+      continue;
+    }
 
     const runStart = tokens[startIdx].start;
     const runEnd = tokens[endIdx].end;
