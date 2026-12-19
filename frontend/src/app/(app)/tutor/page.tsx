@@ -164,6 +164,7 @@ export default function Tutor() {
   const restoreFocusRef = useRef(false);
   const msgRef = useRef("");
   const endRef = useRef<HTMLDivElement>(null);
+  const interimRef = useRef("");
 
   useEffect(() => {
     msgRef.current = msg;
@@ -292,21 +293,42 @@ export default function Tutor() {
     }
   }
 
-  function stopListening() {
+  function commitInterimTranscript() {
+    const cleaned = interimRef.current.trim();
+    interimRef.current = "";
+    setInterimTranscript("");
+    if (!cleaned) return;
+    setMsg((prev) => {
+      const base = prev.trimEnd();
+      return base ? `${base} ${cleaned}` : cleaned;
+    });
+  }
+
+  function stopListening(commitInterim = true) {
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
     if (recognition) {
-      recognition.onresult = null;
-      recognition.onerror = null;
-      recognition.onend = null;
+      recognition.onend = () => {
+        if (commitInterim) commitInterimTranscript();
+        setListening(false);
+        setInterimTranscript("");
+      };
+      recognition.onerror = () => {
+        if (commitInterim) commitInterimTranscript();
+        setListening(false);
+        setInterimTranscript("");
+      };
       try {
         recognition.stop();
       } catch {
-        // Ignore stop errors from browsers that already ended recognition.
+        if (commitInterim) commitInterimTranscript();
+        setListening(false);
+        setInterimTranscript("");
       }
+    } else {
+      if (commitInterim) commitInterimTranscript();
+      setListening(false);
     }
-    setListening(false);
-    setInterimTranscript("");
   }
 
   function startListening() {
@@ -319,6 +341,7 @@ export default function Tutor() {
 
     setSpeechError("");
     setInterimTranscript("");
+    interimRef.current = "";
 
     const recognition = new Ctor();
     recognition.continuous = true;
@@ -337,13 +360,16 @@ export default function Tutor() {
       if (finalChunk) {
         const cleaned = finalChunk.trim();
         if (cleaned) {
+          interimRef.current = "";
           setMsg((prev) => {
             const base = prev.trimEnd();
             return base ? `${base} ${cleaned}` : cleaned;
           });
         }
       }
-      setInterimTranscript(interimChunk.trim());
+      const trimmedInterim = interimChunk.trim();
+      interimRef.current = finalChunk.trim() ? "" : trimmedInterim;
+      setInterimTranscript(finalChunk.trim() ? "" : trimmedInterim);
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
@@ -362,6 +388,7 @@ export default function Tutor() {
         setSpeechError(`Voice input error (${code || "unknown"}). Try again.`);
       }
       recognitionRef.current = null;
+      interimRef.current = "";
       setListening(false);
       setInterimTranscript("");
     };
@@ -369,8 +396,8 @@ export default function Tutor() {
     recognition.onend = () => {
       if (recognitionRef.current === recognition) {
         recognitionRef.current = null;
+        commitInterimTranscript();
         setListening(false);
-        setInterimTranscript("");
       }
     };
 
