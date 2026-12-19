@@ -463,12 +463,27 @@ export default function Tutor() {
     interimRef.current = "";
     finalSpeechRef.current = "";
 
-    // Request microphone permission explicitly so speech recognition doesn't fail
-    // with a generic not-allowed error when the browser permission is unsettled.
+    // Request microphone permission only when needed to avoid startup delay.
     if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((track) => track.stop());
+        let needsPrompt = true;
+        const permission = (navigator as Navigator & { permissions?: { query: (d: { name: "microphone" }) => Promise<{ state: string }> } }).permissions;
+        if (permission?.query) {
+          try {
+            const status = await permission.query({ name: "microphone" as PermissionName });
+            needsPrompt = status.state === "prompt";
+            if (status.state === "denied") {
+              setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
+              return;
+            }
+          } catch {
+            // Permissions API unsupported for microphone; fall back to getUserMedia.
+          }
+        }
+        if (needsPrompt) {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stream.getTracks().forEach((track) => track.stop());
+        }
       } catch {
         setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
         return;
@@ -562,7 +577,6 @@ export default function Tutor() {
     try {
       recognition.start();
       setListening(true);
-      composerRef.current?.focus({ preventScroll: true });
     } catch {
       recognitionRef.current = null;
       setListening(false);
@@ -573,7 +587,6 @@ export default function Tutor() {
   function toggleListening() {
     if (listening) {
       stopListening();
-      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
       return;
     }
     void startListening();
@@ -918,6 +931,7 @@ export default function Tutor() {
                 title={listening ? "Stop recording" : "Voice input"}
                 aria-pressed={listening}
                 disabled={loading || uploadingImage || !historyLoaded}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={toggleListening}
                 className={
                   listening
