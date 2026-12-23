@@ -405,14 +405,11 @@ function renderMath(tex: string, display: boolean): string | null {
   }
 }
 
-type EmphasisMatch = {
-  start: number;
-  end: number;
-  inner: string;
-  kind: "bold" | "italic";
-};
+type InlineMatch =
+  | { start: number; end: number; kind: "bold" | "italic" | "strike"; inner: string }
+  | { start: number; end: number; kind: "link"; label: string; href: string };
 
-function findEmphasis(text: string, from: number): EmphasisMatch | null {
+function findEmphasis(text: string, from: number): InlineMatch | null {
   for (let i = from; i < text.length; i++) {
     const marker = text.startsWith("**", i)
       ? "**"
@@ -472,6 +469,44 @@ function findEmphasis(text: string, from: number): EmphasisMatch | null {
   return null;
 }
 
+function findStrikethrough(text: string, from: number): InlineMatch | null {
+  for (let i = from; i < text.length - 1; i++) {
+    if (!text.startsWith("~~", i)) continue;
+    const close = text.indexOf("~~", i + 2);
+    if (close < 0) continue;
+    const inner = text.slice(i + 2, close).trim();
+    if (!inner || inner.includes("\n") || inner.length > 500) continue;
+    return { start: i, end: close + 2, kind: "strike", inner };
+  }
+  return null;
+}
+
+function findLink(text: string, from: number): InlineMatch | null {
+  for (let i = from; i < text.length; i++) {
+    if (text[i] !== "[") continue;
+    if (i > 0 && text[i - 1] === "!") continue; // image, not link
+    const closeBracket = text.indexOf("]", i + 1);
+    if (closeBracket < 0 || closeBracket === i + 1) continue;
+    if (text[closeBracket + 1] !== "(") continue;
+    const closeParen = text.indexOf(")", closeBracket + 2);
+    if (closeParen < 0) continue;
+    const label = text.slice(i + 1, closeBracket);
+    const href = text.slice(closeBracket + 2, closeParen).trim();
+    if (!label.trim() || !href) continue;
+    return { start: i, end: closeParen + 1, kind: "link", label, href };
+  }
+  return null;
+}
+
+function findNextInline(text: string, from: number): InlineMatch | null {
+  const candidates = [findEmphasis(text, from), findStrikethrough(text, from), findLink(text, from)].filter(
+    (m): m is InlineMatch => m !== null,
+  );
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.start - b.start || a.end - b.end);
+  return candidates[0];
+}
+
 function normalizeTextSpacing(text: string): string {
   return text
     .replace(/\)(?=(and|or|to|then|but|so)\b)/g, ") ")
@@ -495,38 +530,69 @@ function stripTutorMetaLines(content: string): string {
     .trim();
 }
 
-/** Render **bold** / *italic* in plain-text segments as real emphasis. */
+/** Render inline markdown (bold/italic/strike/links) in plain-text segments. */
 function formatTextSegment(text: string): ReactNode[] {
   text = normalizeTextSpacing(text);
   const nodes: ReactNode[] = [];
   let cursor = 0;
   let key = 0;
-  let found = false;
+  let foundAny = false;
+
   while (cursor < text.length) {
-    const match = findEmphasis(text, cursor);
+    const match = findNextInline(text, cursor);
     if (!match) break;
-    found = true;
+    foundAny = true;
+
     if (match.start > cursor) {
       nodes.push(<span key={key++}>{text.slice(cursor, match.start)}</span>);
     }
-    const inner = formatTextSegment(match.inner);
-    nodes.push(
-      match.kind === "bold" ? (
-        <strong key={key++} className="font-semibold text-ink">
-          {inner}
-        </strong>
-      ) : (
-        <em key={key++}>{inner}</em>
-      ),
-    );
+
+    if (match.kind === "link") {
+      const href = safeHref(match.href);
+      const label = formatTextSegment(match.label);
+      if (href) {
+        nodes.push(
+          <a
+            key={key++}
+            href={href}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="underline underline-offset-2 text-ink hover:opacity-80"
+          >
+            {label}
+          </a>,
+        );
+      } else {
+        nodes.push(<span key={key++}>{text.slice(match.start, match.end)}</span>);
+      }
+    } else {
+      const inner = formatTextSegment(match.inner);
+      if (match.kind === "bold") {
+        nodes.push(
+          <strong key={key++} className="font-semibold text-ink">
+            {inner}
+          </strong>,
+        );
+      } else if (match.kind === "italic") {
+        nodes.push(<em key={key++}>{inner}</em>);
+      } else {
+        nodes.push(
+          <del key={key++} className="text-muted line-through">
+            {inner}
+          </del>,
+        );
+      }
+    }
+
     cursor = match.end;
   }
+
   if (cursor < text.length) {
     nodes.push(<span key={key++}>{text.slice(cursor)}</span>);
   }
 
   // Fallback for model-formatted bold that the structured parser misses.
-  if (!found && /\*\*[\s\S]+?\*\*/.test(text)) {
+  if (!foundAny && /\*\*[\s\S]+?\*\*/.test(text)) {
     const parts = text.split(/(\*\*[\s\S]+?\*\*)/g);
     return parts.map((part, i) => {
       const m = part.match(/^\*\*([\s\S]+?)\*\*$/);
@@ -557,6 +623,81 @@ function isTableSeparator(line: string): boolean {
 function isTableRow(line: string): boolean {
   const trimmed = line.trim();
   return trimmed.includes("|") && !/^\s*$/.test(trimmed);
+}
+
+function parseHeading(line: string): { level: number; text: string } | null {
+  const match = line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+  if (!match) return null;
+  return { level: match[1].length, text: match[2].trim() };
+}
+
+function isHorizontalRule(line: string): boolean {
+  return /^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/.test(line.trim());
+}
+
+function isBlockquoteLine(line: string): boolean {
+  return /^ {0,3}>\s?/.test(line);
+}
+
+function stripBlockquoteMarker(line: string): string {
+  return line.replace(/^ {0,3}>\s?/, "");
+}
+
+function parseFenceStart(line: string): { markerChar: "`" | "~"; markerLen: number } | null {
+  const match = line.match(/^ {0,3}((`{3,})|(~{3,}))/);
+  if (!match) return null;
+  const marker = match[1];
+  const markerChar = marker[0] as "`" | "~";
+  return { markerChar, markerLen: marker.length };
+}
+
+function isFenceEnd(line: string, fence: { markerChar: "`" | "~"; markerLen: number }): boolean {
+  const marker = fence.markerChar === "`" ? "`" : "~";
+  return new RegExp(`^ {0,3}${marker}{${fence.markerLen},}\\s*$`).test(line);
+}
+
+function parseTaskBullet(line: string): { checked: boolean; text: string } | null {
+  const match = line.match(/^\s*[*-]\s+\[([ xX])\]\s+(.*)$/);
+  if (!match) return null;
+  return { checked: match[1].toLowerCase() === "x", text: match[2] };
+}
+
+function splitInlineCode(text: string): Array<{ type: "text" | "code"; content: string }> {
+  const out: Array<{ type: "text" | "code"; content: string }> = [];
+  let i = 0;
+  let textStart = 0;
+  while (i < text.length) {
+    if (text[i] !== "`") {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < text.length && text[j] === "`") j++;
+    const marker = text.slice(i, j);
+    const close = text.indexOf(marker, j);
+    if (close < 0) {
+      i = j;
+      continue;
+    }
+    const inner = text.slice(j, close);
+    if (!inner || inner.includes("\n")) {
+      i = j;
+      continue;
+    }
+    if (i > textStart) out.push({ type: "text", content: text.slice(textStart, i) });
+    out.push({ type: "code", content: inner });
+    i = close + marker.length;
+    textStart = i;
+  }
+  if (textStart < text.length) out.push({ type: "text", content: text.slice(textStart) });
+  return out.length > 0 ? out : [{ type: "text", content: text }];
+}
+
+function safeHref(href: string): string | null {
+  const trimmed = href.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^mailto:/i.test(trimmed)) return trimmed;
+  return null;
 }
 
 function parseTable(lines: string[]): { headers: string[]; rows: string[][] } | null {
@@ -597,7 +738,7 @@ function hasUnmatchedMarker(text: string, marker: "**" | "__"): boolean {
   return count % 2 === 1;
 }
 
-function renderInlineContent(content: string, keyPrefix: string): ReactNode[] {
+function renderInlineMathAndText(content: string, keyPrefix: string): ReactNode[] {
   const segments = parseSegments(content);
   const nodes: ReactNode[] = [];
 
@@ -680,6 +821,29 @@ function renderInlineContent(content: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
+function renderInlineContent(content: string, keyPrefix: string): ReactNode[] {
+  const parts = splitInlineCode(content);
+  if (parts.length === 1 && parts[0].type === "text") {
+    return renderInlineMathAndText(content, keyPrefix);
+  }
+  const nodes: ReactNode[] = [];
+  parts.forEach((part, partIdx) => {
+    if (part.type === "code") {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-code-${partIdx}`}
+          className="rounded bg-raised px-1 py-0.5 font-mono text-[0.92em] text-ink"
+        >
+          {part.content}
+        </code>,
+      );
+      return;
+    }
+    nodes.push(...renderInlineMathAndText(part.content, `${keyPrefix}-p-${partIdx}`));
+  });
+  return nodes;
+}
+
 function isBulletLine(line: string): boolean {
   return /^\s*[*-]\s+/.test(line);
 }
@@ -696,9 +860,8 @@ function cleanNumberedText(line: string): string {
   return line.replace(/^\s*\d+\.\s+/, "");
 }
 
-export default function TutorMessage({ content }: { content: string }) {
-  const cleaned = stripTutorMetaLines(content);
-  const lines = cleaned.split("\n");
+function renderBlocks(content: string, keyPrefix: string): ReactNode[] {
+  const lines = content.split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -712,8 +875,8 @@ export default function TutorMessage({ content }: { content: string }) {
       return;
     }
     blocks.push(
-      <div key={`txt-${key++}`} className="whitespace-pre-wrap">
-        {renderInlineContent(chunk, `p-${key}`)}
+      <div key={`${keyPrefix}-txt-${key++}`} className="whitespace-pre-wrap">
+        {renderInlineContent(chunk, `${keyPrefix}-p-${key}`)}
       </div>,
     );
     textBuffer = [];
@@ -733,13 +896,13 @@ export default function TutorMessage({ content }: { content: string }) {
       if (table) {
         flushText();
         blocks.push(
-          <div key={`tbl-${key++}`} className="my-2 overflow-x-auto">
+          <div key={`${keyPrefix}-tbl-${key++}`} className="my-2 overflow-x-auto">
             <table className="min-w-full border-collapse text-[13px]">
               <thead>
                 <tr>
                   {table.headers.map((h, idx) => (
                     <th key={idx} className="border border-line bg-raised px-2 py-1 text-left font-medium text-ink">
-                      {renderInlineContent(h, `th-${key}-${idx}`)}
+                      {renderInlineContent(h, `${keyPrefix}-th-${key}-${idx}`)}
                     </th>
                   ))}
                 </tr>
@@ -749,7 +912,7 @@ export default function TutorMessage({ content }: { content: string }) {
                   <tr key={rIdx}>
                     {table.headers.map((_, cIdx) => (
                       <td key={cIdx} className="border border-line px-2 py-1 align-top text-muted">
-                        {renderInlineContent(row[cIdx] ?? "", `td-${key}-${rIdx}-${cIdx}`)}
+                        {renderInlineContent(row[cIdx] ?? "", `${keyPrefix}-td-${key}-${rIdx}-${cIdx}`)}
                       </td>
                     ))}
                   </tr>
@@ -762,6 +925,71 @@ export default function TutorMessage({ content }: { content: string }) {
       }
     }
 
+    const fence = parseFenceStart(line);
+    if (fence) {
+      flushText();
+      i++; // skip opening fence
+      const codeLines: string[] = [];
+      while (i < lines.length && !isFenceEnd(lines[i], fence)) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++; // skip closing fence
+      blocks.push(
+        <pre
+          key={`${keyPrefix}-code-${key++}`}
+          className="my-2 overflow-x-auto rounded-md border border-line bg-raised px-3 py-2 text-[12px] leading-relaxed text-ink"
+        >
+          <code className="font-mono whitespace-pre">{codeLines.join("\n")}</code>
+        </pre>,
+      );
+      continue;
+    }
+
+    if (isHorizontalRule(line)) {
+      flushText();
+      blocks.push(<hr key={`${keyPrefix}-hr-${key++}`} className="my-2 border-line" />);
+      i++;
+      continue;
+    }
+
+    const heading = parseHeading(line);
+    if (heading) {
+      flushText();
+      const headingClass =
+        heading.level <= 2
+          ? "text-[15px] font-semibold text-ink"
+          : heading.level === 3
+            ? "text-sm font-semibold text-ink"
+            : "text-sm font-medium text-ink";
+      const Tag = (`h${Math.min(6, Math.max(1, heading.level))}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+      blocks.push(
+        <Tag key={`${keyPrefix}-h-${key++}`} className={headingClass}>
+          {renderInlineContent(heading.text, `${keyPrefix}-h-${key}`)}
+        </Tag>,
+      );
+      i++;
+      continue;
+    }
+
+    if (isBlockquoteLine(line)) {
+      flushText();
+      const quoteLines: string[] = [];
+      while (i < lines.length && isBlockquoteLine(lines[i])) {
+        quoteLines.push(stripBlockquoteMarker(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <blockquote
+          key={`${keyPrefix}-bq-${key++}`}
+          className="my-2 border-l-2 border-line pl-3 text-muted"
+        >
+          <div className="space-y-2">{renderBlocks(quoteLines.join("\n"), `${keyPrefix}-bq-${key}`)}</div>
+        </blockquote>,
+      );
+      continue;
+    }
+
     if (isBulletLine(line)) {
       flushText();
       const items: string[] = [];
@@ -770,10 +998,26 @@ export default function TutorMessage({ content }: { content: string }) {
         i++;
       }
       blocks.push(
-        <ul key={`ul-${key++}`} className="my-1 list-disc space-y-1 pl-5">
-          {items.map((item, idx) => (
-            <li key={idx}>{renderInlineContent(item, `uli-${key}-${idx}`)}</li>
-          ))}
+        <ul key={`${keyPrefix}-ul-${key++}`} className="my-1 list-disc space-y-1 pl-5">
+          {items.map((item, idx) => {
+            const task = parseTaskBullet(`- ${item}`);
+            if (task) {
+              return (
+                <li key={idx} className="list-none -ml-5 flex items-start gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={`mt-0.5 inline-grid h-4 w-4 shrink-0 place-items-center rounded border text-[10px] ${
+                      task.checked ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-transparent"
+                    }`}
+                  >
+                    ✓
+                  </span>
+                  <span>{renderInlineContent(task.text, `${keyPrefix}-uli-${key}-${idx}`)}</span>
+                </li>
+              );
+            }
+            return <li key={idx}>{renderInlineContent(item, `${keyPrefix}-uli-${key}-${idx}`)}</li>;
+          })}
         </ul>,
       );
       continue;
@@ -787,9 +1031,9 @@ export default function TutorMessage({ content }: { content: string }) {
         i++;
       }
       blocks.push(
-        <ol key={`ol-${key++}`} className="my-1 list-decimal space-y-1 pl-5">
+        <ol key={`${keyPrefix}-ol-${key++}`} className="my-1 list-decimal space-y-1 pl-5">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInlineContent(item, `oli-${key}-${idx}`)}</li>
+            <li key={idx}>{renderInlineContent(item, `${keyPrefix}-oli-${key}-${idx}`)}</li>
           ))}
         </ol>,
       );
@@ -801,5 +1045,10 @@ export default function TutorMessage({ content }: { content: string }) {
   }
 
   flushText();
-  return <div className="space-y-2">{blocks}</div>;
+  return blocks;
+}
+
+export default function TutorMessage({ content }: { content: string }) {
+  const cleaned = stripTutorMetaLines(content);
+  return <div className="space-y-2">{renderBlocks(cleaned, "m")}</div>;
 }
