@@ -94,6 +94,32 @@ function fractionLabel(label: string): { numerator: string; denominator: string 
   return { numerator: match[1], denominator: match[2] };
 }
 
+function parseCoordinatePair(label: string): { x: number; y: number } | null {
+  const t = label.trim();
+  const m =
+    t.match(/^[({[]\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*[)}\]]?$/) ||
+    t.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*[)}\]]$/);
+  if (!m) return null;
+  const x = Number(m[1]);
+  const y = Number(m[2]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+function formatCoordinate(x: number, y: number): string {
+  return `(${fmt(x)}, ${fmt(y)})`;
+}
+
+function formatGraphPointLabel(point: { x: number; y: number; label?: string | null }): string {
+  const coord = formatCoordinate(point.x, point.y);
+  const raw = point.label?.trim();
+  if (!raw) return coord;
+  const pair = parseCoordinatePair(raw);
+  if (pair) return formatCoordinate(pair.x, pair.y);
+  if (raw.includes(coord)) return raw;
+  return `${raw} ${coord}`;
+}
+
 function SvgLabel({
   label,
   x,
@@ -572,15 +598,13 @@ function GraphView({ spec }: { spec: GraphVisual }) {
         {points.map((point, i) => (
           <g key={i}>
             <circle cx={px(point.x)} cy={py(point.y)} r={4} className="fill-accent" />
-            {point.label ? (
-              <SvgLabel
-                label={point.label}
-                x={px(point.x) + 7}
-                y={py(point.y) - 7}
-                anchor="start"
-                className="fill-faint"
-              />
-            ) : null}
+            <SvgLabel
+              label={formatGraphPointLabel(point)}
+              x={px(point.x) + 7}
+              y={py(point.y) - 7}
+              anchor="start"
+              className="fill-faint"
+            />
           </g>
         ))}
       </svg>
