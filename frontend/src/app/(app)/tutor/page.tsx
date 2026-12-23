@@ -7,6 +7,11 @@ import TutorMessage from "@/components/TutorMessage";
 import TutorVisual, { type VisualSpec } from "@/components/TutorVisual";
 import { PageHead, btn } from "@/components/ui";
 import { pctValue, titleCase } from "@/lib/format";
+import {
+  MICROPHONE_BLOCKED_MESSAGE,
+  createSpeechSession,
+  type SpeechSession,
+} from "@/lib/speech-session";
 
 type Topic = {
   topic_id?: string;
@@ -49,10 +54,6 @@ type SpeechRecognitionEventLike = Event & {
   results: SpeechRecognitionResultListLike;
 };
 
-type SpeechRecognitionErrorEventLike = Event & {
-  error: string;
-};
-
 type SpeechRecognitionLike = {
   continuous: boolean;
   interimResults: boolean;
@@ -61,7 +62,7 @@ type SpeechRecognitionLike = {
   stop: () => void;
   abort: () => void;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
 };
 
@@ -165,12 +166,20 @@ export default function Tutor() {
     return getSpeechRecognitionCtor() !== null || typeof MediaRecorder !== "undefined";
   });
   const [listening, setListening] = useState(false);
+  const listeningRef = useRef(false);
+  const setListeningState = (next: boolean) => {
+    listeningRef.current = next;
+    setListening(next);
+  };
   const [interimTranscript, setInterimTranscript] = useState("");
   const [speechError, setSpeechError] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechSessionRef = useRef<SpeechSession | null>(null);
+  const startingSpeechRef = useRef(false);
+  const ignoreNextMicClickRef = useRef(false);
   const restoreFocusRef = useRef(false);
   const msgRef = useRef("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -179,7 +188,6 @@ export default function Tutor() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const userStoppedSpeechRef = useRef(false);
 
   useEffect(() => {
     msgRef.current = msg;
@@ -187,7 +195,8 @@ export default function Tutor() {
 
   useEffect(() => {
     return () => {
-      recognitionRef.current?.abort();
+      speechSessionRef.current?.dispose();
+      speechSessionRef.current = null;
       recognitionRef.current = null;
     };
   }, []);
@@ -319,36 +328,12 @@ export default function Tutor() {
     });
   }
 
-  function stopListening(commitInterim = true) {
-    userStoppedSpeechRef.current = true;
+  function stopListening() {
     if (mediaRecorderRef.current) {
       void stopMediaRecording();
       return;
     }
-    const recognition = recognitionRef.current;
-    recognitionRef.current = null;
-    if (recognition) {
-      recognition.onend = () => {
-        if (commitInterim) commitInterimTranscript();
-        setListening(false);
-        setInterimTranscript("");
-      };
-      recognition.onerror = () => {
-        if (commitInterim) commitInterimTranscript();
-        setListening(false);
-        setInterimTranscript("");
-      };
-      try {
-        recognition.stop();
-      } catch {
-        if (commitInterim) commitInterimTranscript();
-        setListening(false);
-        setInterimTranscript("");
-      }
-    } else {
-      if (commitInterim) commitInterimTranscript();
-      setListening(false);
-    }
+    speechSessionRef.current?.stop();
   }
 
   async function transcribeBlob(blob: Blob) {
@@ -379,7 +364,7 @@ export default function Tutor() {
   async function stopMediaRecording() {
     const recorder = mediaRecorderRef.current;
     if (!recorder) {
-      setListening(false);
+      setListeningState(false);
       return;
     }
     mediaRecorderRef.current = null;
@@ -405,7 +390,7 @@ export default function Tutor() {
         } finally {
           mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
           mediaStreamRef.current = null;
-          setListening(false);
+          setListeningState(false);
           setInterimTranscript('');
           interimRef.current = '';
         }
@@ -415,7 +400,7 @@ export default function Tutor() {
         if (recorder.state !== 'inactive') recorder.stop();
         else resolve();
       } catch {
-        setListening(false);
+        setListeningState(false);
         resolve();
       }
     });
@@ -440,10 +425,10 @@ export default function Tutor() {
       };
       recorder.onerror = () => {
         setSpeechError('Could not record audio. Try again.');
-        setListening(false);
+        setListeningState(false);
       };
       recorder.onstart = () => {
-        setListening(true);
+        setListeningState(true);
         setSpeechError('');
         setInterimTranscript('');
       };
@@ -452,13 +437,22 @@ export default function Tutor() {
       recorder.start();
       composerRef.current?.focus({ preventScroll: true });
     } catch {
-      setSpeechError('Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.');
-      setListening(false);
+      setSpeechError(MICROPHONE_BLOCKED_MESSAGE);
+      setListeningState(false);
     }
   }
 
   async function startListening() {
-    if (loading || uploadingImage || listening) return;
+    if (loading || uploadingImage || listeningRef.current || startingSpeechRef.current) return;
+    startingSpeechRef.current = true;
+    try {
+      await beginListening();
+    } finally {
+      startingSpeechRef.current = false;
+    }
+  }
+
+  async function beginListening() {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       await startMediaRecording();
@@ -480,7 +474,7 @@ export default function Tutor() {
             const status = await permission.query({ name: "microphone" as PermissionName });
             needsPrompt = status.state === "prompt";
             if (status.state === "denied") {
-              setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
+              setSpeechError(MICROPHONE_BLOCKED_MESSAGE);
               return;
             }
           } catch {
@@ -492,7 +486,7 @@ export default function Tutor() {
           stream.getTracks().forEach((track) => track.stop());
         }
       } catch {
-        setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
+        setSpeechError(MICROPHONE_BLOCKED_MESSAGE);
         return;
       }
     }
@@ -533,66 +527,25 @@ export default function Tutor() {
       setInterimTranscript(cleanedInterim);
     };
 
-    recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-      const code = event.error;
-      if (code === "not-allowed") {
-        setSpeechError("Microphone access was blocked. Allow microphone access for this site in your browser settings and try again.");
-      } else if (code === "service-not-allowed") {
-        // Fallback to server-side transcription when browser speech service is blocked.
+    speechSessionRef.current?.dispose();
+    recognitionRef.current = recognition;
+    const session = createSpeechSession(recognition, {
+      onListeningChange: setListeningState,
+      onError: setSpeechError,
+      onCommitInterim: commitInterimTranscript,
+      onFallbackToMediaRecorder: () => {
         recognitionRef.current = null;
         interimRef.current = "";
-        setListening(false);
         setInterimTranscript("");
         void startMediaRecording();
-        return;
-      } else if (code === "no-speech") {
-        setSpeechError("No speech was detected. Try again.");
-      } else if (code === "audio-capture") {
-        setSpeechError("No microphone was found. Check your microphone and try again.");
-      } else if (code === "network") {
-        setSpeechError("Voice input needs an internet connection. Check your connection and try again.");
-      } else if (code === "aborted") {
-        setSpeechError("");
-      } else {
-        setSpeechError(`Voice input error (${code || "unknown"}). Try again.`);
-      }
-      recognitionRef.current = null;
-      interimRef.current = "";
-      setListening(false);
-      setInterimTranscript("");
-    };
-
-    recognition.onend = () => {
-      if (recognitionRef.current === recognition) {
-        if (!userStoppedSpeechRef.current) {
-          // Some browsers end continuous recognition after silence; restart.
-          try {
-            recognition.start();
-            return;
-          } catch {
-            // fall through to cleanup
-          }
-        }
-        recognitionRef.current = null;
-        commitInterimTranscript();
-        setListening(false);
-      }
-    };
-
-    recognitionRef.current = recognition;
-    userStoppedSpeechRef.current = false;
-    try {
-      recognition.start();
-      setListening(true);
-    } catch {
-      recognitionRef.current = null;
-      setListening(false);
-      setSpeechError("Voice input could not start. Try again.");
-    }
+      },
+    });
+    speechSessionRef.current = session;
+    session.start();
   }
 
   function toggleListening() {
-    if (listening) {
+    if (listeningRef.current) {
       stopListening();
       return;
     }
@@ -968,8 +921,22 @@ export default function Tutor() {
                 title={listening ? "Stop recording" : "Voice input"}
                 aria-pressed={listening}
                 disabled={loading || uploadingImage || !historyLoaded}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={toggleListening}
+                onPointerDown={(e) => {
+                  if (!listeningRef.current) return;
+                  e.preventDefault();
+                  ignoreNextMicClickRef.current = true;
+                  stopListening();
+                  window.setTimeout(() => {
+                    ignoreNextMicClickRef.current = false;
+                  }, 300);
+                }}
+                onClick={() => {
+                  if (ignoreNextMicClickRef.current) {
+                    ignoreNextMicClickRef.current = false;
+                    return;
+                  }
+                  toggleListening();
+                }}
                 className={
                   listening
                     ? "relative grid h-10 w-10 shrink-0 place-items-center rounded-md border border-negative/30 bg-negative-soft text-negative transition-colors hover:bg-negative-soft/80 disabled:pointer-events-none disabled:opacity-50"
