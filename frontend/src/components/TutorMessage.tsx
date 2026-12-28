@@ -202,15 +202,6 @@ function hasMarkdownMarker(token: string): boolean {
   return /^\*{1,2}|_{1,2}/.test(token) || /\*{1,2}$|_{1,2}$/.test(token);
 }
 
-function stripMarkdownEmphasis(token: string): string {
-  let out = token;
-  if (out.startsWith("**") || out.startsWith("__")) out = out.slice(2);
-  else if (out.startsWith("*") || out.startsWith("_")) out = out.slice(1);
-  if (out.endsWith("**") || out.endsWith("__")) out = out.slice(0, -2);
-  else if (out.endsWith("*") || out.endsWith("_")) out = out.slice(0, -1);
-  return out;
-}
-
 function hasUndelimitedTrigger(token: string): boolean {
   if (hasMarkdownMarker(token)) return false;
   const core = token.replace(/[,.;:]+$/, "");
