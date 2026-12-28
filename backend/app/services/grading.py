@@ -139,11 +139,17 @@ class GradingService:
                 canon_name, cap = rubric_max_ci[key]
                 name = canon_name
             else:
-                cap = _coerce_float(_pick(entry, "max", "max_points", "maxScore"), 1.0) or 1.0
                 if len(rubric_max) == 1 and len(scores) == 1:
                     canon_name, cap = next(iter(rubric_max.items()))
                     name = canon_name
-            raw = _coerce_float(_pick(entry, "score", "points", "awarded", "mark", "value"), 0.0)
+                else:
+                    # Unknown criterion in a multi-criterion rubric: ignore to keep
+                    # rubric as source of truth and avoid out-of-rubric scoring.
+                    continue
+            raw_value = _pick(entry, "score", "points", "awarded", "mark", "value")
+            if raw_value is None:
+                raise ValueError("Invalid grading result: missing score value")
+            raw = _coerce_float(raw_value, 0.0)
             value = max(0.0, min(raw, cap))
             total += value
             normalized.append(
@@ -154,6 +160,9 @@ class GradingService:
                     "comment": str(_pick(entry, "comment", "rationale", "reason", "feedback") or ""),
                 }
             )
+
+        if not normalized:
+            raise ValueError("Invalid grading result: no usable criterion scores")
 
         return {
             "scores": normalized,
