@@ -42,6 +42,22 @@ def _image_part(key: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def _coerce_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _pick(entry: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in entry and entry[key] is not None:
+            return entry[key]
+    return None
+
+
 class GradingService:
     async def grade(
         self,
@@ -69,10 +85,12 @@ class GradingService:
         system = {
             "role": "system",
             "content": (
-                "You are a math K-12 grader. Grade strictly by rubric. "
-                "Return valid JSON matching schema: scores (per criterion with name, score, max, comment), total_score, max_score, feedback. "
-                "For each criterion, cite brief evidence from the student's work in the comment. "
-                "Be fair, specific, and actionable."
+                "You are a math K-12 grader. Grade strictly by the rubric. "
+                "Return valid JSON only with this exact shape: "
+                '{"scores":[{"name":"<rubric criterion name>","score":0,"max":1,"comment":"<brief evidence>"}],'
+                '"total_score":0,"max_score":1,"feedback":"<specific actionable feedback>"}. '
+                "Rules: use each rubric criterion's name exactly; score is numeric points awarded (0 <= score <= max), "
+                "not a boolean; cite brief evidence from the student's work in each comment; be fair, specific, and actionable."
             ),
         }
         rubric_text = json.dumps(rubric_criteria)
@@ -96,6 +114,11 @@ class GradingService:
 
         scores = result.get("scores")
         if not isinstance(scores, list):
+            for alt in ("criteria", "items", "rubric_scores"):
+                if isinstance(result.get(alt), list):
+                    scores = result[alt]
+                    break
+        if not isinstance(scores, list):
             raise ValueError("Invalid grading result")
 
         # Server-side normalization: clamp per-criterion scores and
@@ -104,17 +127,23 @@ class GradingService:
             str(c.get("name")): float(c.get("max_points", 1) or 1)
             for c in rubric_criteria
         }
+        rubric_max_ci = {name.strip().lower(): (name, cap) for name, cap in rubric_max.items()}
         normalized = []
         total = 0.0
         for entry in scores:
             if not isinstance(entry, dict):
                 continue
-            name = str(entry.get("name") or "Overall")
-            cap = rubric_max.get(name, float(entry.get("max", 1) or 1))
-            try:
-                raw = float(entry.get("score", 0) or 0)
-            except (TypeError, ValueError):
-                raw = 0.0
+            name = str(_pick(entry, "name", "criterion", "label") or "Overall")
+            key = name.strip().lower()
+            if key in rubric_max_ci:
+                canon_name, cap = rubric_max_ci[key]
+                name = canon_name
+            else:
+                cap = _coerce_float(_pick(entry, "max", "max_points", "maxScore"), 1.0) or 1.0
+                if len(rubric_max) == 1 and len(scores) == 1:
+                    canon_name, cap = next(iter(rubric_max.items()))
+                    name = canon_name
+            raw = _coerce_float(_pick(entry, "score", "points", "awarded", "mark", "value"), 0.0)
             value = max(0.0, min(raw, cap))
             total += value
             normalized.append(
@@ -122,7 +151,7 @@ class GradingService:
                     "name": name,
                     "score": value,
                     "max": cap,
-                    "comment": str(entry.get("comment") or ""),
+                    "comment": str(_pick(entry, "comment", "rationale", "reason", "feedback") or ""),
                 }
             )
 
