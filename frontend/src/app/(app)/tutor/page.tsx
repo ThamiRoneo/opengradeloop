@@ -583,10 +583,10 @@ export default function Tutor() {
     setPendingImage(null);
     setAttachError("");
     setSpeechError("");
-    await sendInternal(content, imageKey, imagePreview);
+    await sendInternal(content, imageKey);
   }
 
-  async function sendInternal(content: string, imageKey?: string, _imagePreview?: string) {
+  async function sendInternal(content: string, imageKey?: string) {
     if (loading || !historyLoaded || uploadingImage || listening) return;
     setLoading(true);
     setStreaming(true);

@@ -357,15 +357,30 @@ test("tutor voice input appends recognized speech to the draft without auto-send
   );
 
   await page.addInitScript(() => {
-    class MockSpeechRecognition {
+    type MockResultEvent = {
+      resultIndex: number;
+      results: ArrayLike<{ isFinal: boolean; 0: { transcript: string }; length: number }>;
+    };
+    type MockSpeechRecognitionInstance = {
+      continuous: boolean;
+      interimResults: boolean;
+      lang: string;
+      onresult: ((event: MockResultEvent) => void) | null;
+      onerror: ((event: { error?: string }) => void) | null;
+      onend: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+      abort: () => void;
+    };
+    class MockSpeechRecognition implements MockSpeechRecognitionInstance {
       continuous = false;
       interimResults = false;
       lang = "en-US";
-      onresult: ((event: any) => void) | null = null;
-      onerror: ((event: any) => void) | null = null;
+      onresult: ((event: MockResultEvent) => void) | null = null;
+      onerror: ((event: { error?: string }) => void) | null = null;
       onend: (() => void) | null = null;
       start() {
-        (window as any).__mockSpeechRecognition = this;
+        (window as Window & { __mockSpeechRecognition?: MockSpeechRecognitionInstance }).__mockSpeechRecognition = this;
       }
       stop() {
         this.onend?.();
@@ -374,8 +389,12 @@ test("tutor voice input appends recognized speech to the draft without auto-send
         this.onend?.();
       }
     }
-    (window as any).SpeechRecognition = MockSpeechRecognition;
-    (window as any).webkitSpeechRecognition = MockSpeechRecognition;
+    const win = window as Window & {
+      SpeechRecognition?: typeof MockSpeechRecognition;
+      webkitSpeechRecognition?: typeof MockSpeechRecognition;
+    };
+    win.SpeechRecognition = MockSpeechRecognition;
+    win.webkitSpeechRecognition = MockSpeechRecognition;
   });
 
   await page.goto("/tutor", { waitUntil: "domcontentloaded" });
@@ -386,8 +405,18 @@ test("tutor voice input appends recognized speech to the draft without auto-send
   await expect(page.getByText("Listening")).toBeVisible();
 
   await page.evaluate(() => {
-    const recognition = (window as any).__mockSpeechRecognition;
-    recognition.onresult?.({
+    type MockResultEvent = {
+      resultIndex: number;
+      results: ArrayLike<{ isFinal: boolean; 0: { transcript: string }; length: number }>;
+    };
+    const recognition = (
+      window as Window & {
+        __mockSpeechRecognition?: {
+          onresult?: ((event: MockResultEvent) => void) | null;
+        };
+      }
+    ).__mockSpeechRecognition;
+    recognition?.onresult?.({
       resultIndex: 0,
       results: [{ isFinal: true, 0: { transcript: " 3x plus 5 equals 20" }, length: 1 }],
     });
